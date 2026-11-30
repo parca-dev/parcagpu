@@ -228,6 +228,7 @@ make test                 # Mock CUPTI harness
 make test-nvtx            # NVTX collector
 make test-machine-gpus    # Machine GPU count and the rate limit split
 make test-profiling-access # Driver profiling restriction check
+make test-callback-name   # Name reported for API callbacks
 make test-gate            # PC sampling gate, under ThreadSanitizer
 make test-pc-contexts     # PC sampling start/stop across mock contexts
 make test-agent-ctl       # Control over procctl, from a Go agent

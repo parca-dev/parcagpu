@@ -24,6 +24,7 @@
 #include "Profiler/Cupti/CuptiCallbacks.h"
 #include "Utility/Singleton.h"
 #include "agent_ctl.h"
+#include "callback_name.h"
 #include "correlation_filter.h"
 #include "device_info.h"
 #include "env_config.h"
@@ -1634,8 +1635,7 @@ private:
       if (!PARCAGPU_CUDA_CORRELATION_ENABLED())
         return;
 
-      const char *name =
-          cbdata->symbolName ? cbdata->symbolName : cbdata->functionName;
+      const char *name = callbackName(domain, cbid, cbdata);
       int signedCbid;
 
       if (domain == CUPTI_CB_DOMAIN_DRIVER_API) {

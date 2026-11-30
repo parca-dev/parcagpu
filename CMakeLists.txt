@@ -236,6 +236,18 @@ if(BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
+    add_executable(test_callback_name
+        test/test_callback_name.cpp
+        ${PROTON_SOURCES}
+    )
+    target_include_directories(test_callback_name PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(test_callback_name dl)
+    set_target_properties(test_callback_name PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     add_executable(test_nvtx
         test/test_nvtx.c
     )
