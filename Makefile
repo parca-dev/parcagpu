@@ -1,4 +1,4 @@
-.PHONY: all clean test build-amd64 build-arm64 build-all cross docker-push docker-test-build docker-test-run format local debug generate bpf-test microbenchmarks test-multi test-pc-real test-pc-mock test-blocking-mock test-graph-rate-limit test-pc-contexts test-nvtx test-nvtx-real test-agent-ctl test-gate test-machine-gpus test-profiling-access test-log
+.PHONY: all clean test build-amd64 build-arm64 build-all cross docker-push docker-test-build docker-test-run format local debug generate bpf-test microbenchmarks test-multi test-pc-real test-pc-mock test-blocking-mock test-graph-rate-limit test-pc-contexts test-nvtx test-nvtx-real test-agent-ctl test-gate test-machine-gpus test-profiling-access test-callback-name test-log
 
 LIB_NAME = libparcagpucupti.so
 # Bundled CUPTI that Docker builds ship next to $(LIB_NAME)
@@ -84,6 +84,10 @@ test-machine-gpus: local
 # Driver profiling restriction and CAP_SYS_ADMIN check (no GPU/root).
 test-profiling-access: local
 	./build-local/bin/test_profiling_access
+
+# Name reported for API callbacks: symbolName only for kernel launches (no GPU/root).
+test-callback-name: local
+	./build-local/bin/test_callback_name
 
 test-nvtx: local
 	@echo "=== Running NVTX test ==="
