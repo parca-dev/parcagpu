@@ -1,4 +1,4 @@
-.PHONY: all clean test build-amd64 build-arm64 build-all cross docker-push docker-test-build docker-test-run format local debug generate bpf-test microbenchmarks test-multi test-pc-real test-pc-mock test-blocking-mock test-graph-rate-limit test-pc-contexts test-nvtx test-nvtx-real test-agent-ctl test-gate test-machine-gpus test-profiling-access test-callback-name test-log
+.PHONY: all clean test lint build-amd64 build-arm64 build-all cross docker-push docker-test-build docker-test-run format local debug generate bpf-test microbenchmarks test-multi test-pc-real test-pc-mock test-blocking-mock test-graph-rate-limit test-pc-contexts test-nvtx test-nvtx-real test-agent-ctl test-gate test-machine-gpus test-profiling-access test-callback-name test-log
 
 LIB_NAME = libparcagpucupti.so
 # Bundled CUPTI that Docker builds ship next to $(LIB_NAME)
@@ -230,6 +230,17 @@ test-agent-ctl: local
 test-pc-contexts: local
 	test/test-pc-contexts.sh
 
+# Stock LLVM clang-format style (.clang-format). Covers every tracked C, C++
+# and CUDA source; the proton submodule and generated files are not tracked
+# here, so they are excluded automatically.
+CLANG_FORMAT ?= clang-format
+FORMAT_FILES = $(shell git ls-files '*.c' '*.cc' '*.cpp' '*.h' '*.hpp' '*.cu' '*.cuh')
+
 format:
-	@echo "=== Formatting source files ==="
-	@clang-format -i -style=file src/*.cpp src/*.h test/*.c
+	@echo "=== Formatting source files ($$($(CLANG_FORMAT) --version)) ==="
+	@$(CLANG_FORMAT) -i -style=file $(FORMAT_FILES)
+
+# Fails if any file is not clang-format clean; prints the offending lines.
+lint:
+	@$(CLANG_FORMAT) --dry-run --Werror -style=file $(FORMAT_FILES)
+	@echo "clang-format: clean"
