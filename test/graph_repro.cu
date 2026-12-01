@@ -2,11 +2,11 @@
 // path parcagpu missed). Build: nvcc -o graph_repro test/graph_repro.cu -lcuda
 // Run: ./graph_repro [seconds]. See test/graph-repro-real.sh for the guard.
 
-#include <cuda.h>
-#include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <cuda.h>
+#include <cuda_runtime.h>
 
 #define CUDA_CHECK(x)                                                          \
   do {                                                                         \

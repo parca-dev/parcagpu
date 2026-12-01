@@ -46,11 +46,24 @@ static int getModuleFunctionTable(NvtxCallbackModule m, NvtxFunctionTable *out,
                                   unsigned int *size) {
   Client *c = g_initClient;
   switch (m) {
-  case NVTX_CB_MODULE_CORE:   *out = c->coreTbl;   *size = NVTX_CBID_CORE_SIZE;   return 1;
-  case NVTX_CB_MODULE_CORE2:  *out = c->core2Tbl;  *size = NVTX_CBID_CORE2_SIZE;  return 1;
-  case NVTX_CB_MODULE_CUDA:   *out = c->cudaTbl;   *size = NVTX_CBID_CUDA_SIZE;   return 1;
-  case NVTX_CB_MODULE_CUDART: *out = c->cudartTbl; *size = NVTX_CBID_CUDART_SIZE; return 1;
-  default: return 0;
+  case NVTX_CB_MODULE_CORE:
+    *out = c->coreTbl;
+    *size = NVTX_CBID_CORE_SIZE;
+    return 1;
+  case NVTX_CB_MODULE_CORE2:
+    *out = c->core2Tbl;
+    *size = NVTX_CBID_CORE2_SIZE;
+    return 1;
+  case NVTX_CB_MODULE_CUDA:
+    *out = c->cudaTbl;
+    *size = NVTX_CBID_CUDA_SIZE;
+    return 1;
+  case NVTX_CB_MODULE_CUDART:
+    *out = c->cudartTbl;
+    *size = NVTX_CBID_CUDART_SIZE;
+    return 1;
+  default:
+    return 0;
   }
 }
 
@@ -63,10 +76,14 @@ static const void *getExportTable(uint32_t id) {
 
 static void clientInit(Client *c) {
   memset(c, 0, sizeof(*c));
-  for (int i = 0; i < NVTX_CBID_CORE_SIZE; ++i) c->coreTbl[i] = &c->core[i];
-  for (int i = 0; i < NVTX_CBID_CORE2_SIZE; ++i) c->core2Tbl[i] = &c->core2[i];
-  for (int i = 0; i < NVTX_CBID_CUDA_SIZE; ++i) c->cudaTbl[i] = &c->cuda[i];
-  for (int i = 0; i < NVTX_CBID_CUDART_SIZE; ++i) c->cudartTbl[i] = &c->cudart[i];
+  for (int i = 0; i < NVTX_CBID_CORE_SIZE; ++i)
+    c->coreTbl[i] = &c->core[i];
+  for (int i = 0; i < NVTX_CBID_CORE2_SIZE; ++i)
+    c->core2Tbl[i] = &c->core2[i];
+  for (int i = 0; i < NVTX_CBID_CUDA_SIZE; ++i)
+    c->cudaTbl[i] = &c->cuda[i];
+  for (int i = 0; i < NVTX_CBID_CUDART_SIZE; ++i)
+    c->cudartTbl[i] = &c->cudart[i];
 }
 
 // Typed views of the installed slots.
@@ -78,12 +95,15 @@ typedef nvtxRangeId_t (*StartA_t)(const char *);
 typedef void (*End_t)(nvtxRangeId_t);
 typedef void (*NameOsThreadA_t)(uint32_t, const char *);
 typedef nvtxDomainHandle_t (*DomainCreateA_t)(const char *);
-typedef nvtxStringHandle_t (*RegisterStringA_t)(nvtxDomainHandle_t, const char *);
-typedef int (*DomainPushEx_t)(nvtxDomainHandle_t, const nvtxEventAttributes_t *);
+typedef nvtxStringHandle_t (*RegisterStringA_t)(nvtxDomainHandle_t,
+                                                const char *);
+typedef int (*DomainPushEx_t)(nvtxDomainHandle_t,
+                              const nvtxEventAttributes_t *);
 typedef int (*DomainPop_t)(nvtxDomainHandle_t);
 typedef void (*NameCudaStreamA_t)(void *, const char *);
 
-// ---- Library hooks -----------------------------------------------------------
+// ---- Library hooks
+// -----------------------------------------------------------
 
 typedef int (*InitNvtx_t)(NvtxGetExportTableFunc_t);
 typedef int (*InitFn_t)(void);
@@ -117,10 +137,11 @@ int main(void) {
   InitFn_t initCuda = (InitFn_t)dlsym(h, "InitializeInjection");
   ForceCapFn_t force =
       (ForceCapFn_t)dlsym(h, "parcagpu_nvtx_test_force_capture");
-  StatFn_t events  = (StatFn_t)dlsym(h, "parcagpu_nvtx_test_events_captured");
+  StatFn_t events = (StatFn_t)dlsym(h, "parcagpu_nvtx_test_events_captured");
   StatFn_t batches = (StatFn_t)dlsym(h, "parcagpu_nvtx_test_batches_fired");
-  StatFn_t names   = (StatFn_t)dlsym(h, "parcagpu_nvtx_test_resource_names_fired");
-  ResetFn_t reset  = (ResetFn_t)dlsym(h, "parcagpu_nvtx_test_reset");
+  StatFn_t names =
+      (StatFn_t)dlsym(h, "parcagpu_nvtx_test_resource_names_fired");
+  ResetFn_t reset = (ResetFn_t)dlsym(h, "parcagpu_nvtx_test_reset");
   LastEventFn_t last = (LastEventFn_t)dlsym(h, "parcagpu_nvtx_test_last_event");
   int (*consumerAttached)(void) =
       (int (*)(void))dlsym(h, "parcagpu_nvtx_test_consumer_attached");

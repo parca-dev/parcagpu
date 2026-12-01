@@ -1,4 +1,5 @@
-// relrace.cu — standalone reproducer for the PC sampling deadlock, no shim involved.
+// relrace.cu — standalone reproducer for the PC sampling deadlock, no shim
+// involved.
 //
 // cuptiPCSamplingEnable/Disable/Stop deadlock against another thread that is
 // inside a kernel launch or async memcpy: in KERNEL_SERIALIZED mode CUPTI hooks
@@ -7,40 +8,46 @@
 // needed for it. What holds: no other thread may be inside a driver API call
 // while PC sampling changes state (--gate).
 //
-// App threads loop D2D copies and kernel launches on their own streams. A control
-// thread cycles PC sampling: Enable+configure, Start, wait --window-ms, Stop,
-// drain, Disable. --mode picks where those CUPTI calls run:
+// App threads loop D2D copies and kernel launches on their own streams. A
+// control thread cycles PC sampling: Enable+configure, Start, wait --window-ms,
+// Stop, drain, Disable. --mode picks where those CUPTI calls run:
 //
-//   thread : on the control thread itself (what parcagpu's release thread does).
-//   selfcb : on the control thread, but inside its own driver API callback: it
+//   thread : on the control thread itself (what parcagpu's release thread
+//   does). selfcb : on the control thread, but inside its own driver API
+//   callback: it
 //            calls cuCtxGetCurrent and does the work in the ENTER callback.
-//   app    : on an app thread, in its next driver API ENTER callback; the control
+//   app    : on an app thread, in its next driver API ENTER callback; the
+//   control
 //            thread only posts the request and waits for it.
-//   hybrid : Start and Stop+drain on an app thread as in "app"; Enable+configure
+//   hybrid : Start and Stop+drain on an app thread as in "app";
+//   Enable+configure
 //            and Disable on the control thread (use with --gate).
 //
 // --at-exit runs the app threads' work in EXIT callbacks instead of ENTER.
-// --drain-ungated has every app thread call GetData, ungated, in each EXIT callback
-// while sampling (parcagpu drains this way).
+// --drain-ungated has every app thread call GetData, ungated, in each EXIT
+// callback while sampling (parcagpu drains this way).
 // --keep-enabled Enables once at startup; cycles are then Start / Stop+drain.
 // --continuous uses CONTINUOUS collection instead of KERNEL_SERIALIZED.
-// --gate quiesces the app first: every driver API call holds a gate from its ENTER
-// to its EXIT callback, and the CUPTI work runs only once the gate is closed and
-// no other thread is inside a driver call. --gate-launch-only gates kernel and graph
-// launches only (the calls parcagpu already has callbacks on); --gate-skip-sync
-// leaves the synchronize calls ungated; --gate-narrow gates only Enable and Disable.
+// --gate quiesces the app first: every driver API call holds a gate from its
+// ENTER to its EXIT callback, and the CUPTI work runs only once the gate is
+// closed and no other thread is inside a driver call. --gate-launch-only gates
+// kernel and graph launches only (the calls parcagpu already has callbacks on);
+// --gate-skip-sync leaves the synchronize calls ungated; --gate-narrow gates
+// only Enable and Disable.
 //
-// Build: nvcc -O2 -std=c++17 -o relrace test/relrace.cu -lcuda -lcupti -lpthread
-// Run:   ./relrace --mode thread --cycles 400            (hangs within a cycle or two)
+// Build: nvcc -O2 -std=c++17 -o relrace test/relrace.cu -lcuda -lcupti
+// -lpthread Run:   ./relrace --mode thread --cycles 400            (hangs
+// within a cycle or two)
 //        ./relrace --mode hybrid --gate --cycles 1000    (completes)
-// A watchdog aborts with "HANG" (exit 3) if app threads or the control thread make
-// no progress for --hang-s; with RELRACE_GDB=<file> it first writes all thread
-// stacks there with gdb. JSON lines on stdout.
+// A watchdog aborts with "HANG" (exit 3) if app threads or the control thread
+// make no progress for --hang-s; with RELRACE_GDB=<file> it first writes all
+// thread stacks there with gdb. JSON lines on stdout.
 //
 // RTX PRO 6000 (sm_120), CUDA 13.0, 1000 cycles: every ungated mode except
 // app-thread Start/Stop with --keep-enabled hangs, as do --continuous and
 // --gate-launch-only; every --gate run completes, app threads waiting at most
-// 19-45 ms for the gate to close and Enable/Disable taking up to 90 ms under it.
+// 19-45 ms for the gate to close and Enable/Disable taking up to 90 ms under
+// it.
 
 #include <cuda.h>
 #include <cuda_runtime.h>
@@ -66,8 +73,10 @@
 extern "C" __global__ void spin_k(long long cycles, int *sink) {
   long long t0 = clock64();
   unsigned x = threadIdx.x + blockIdx.x * 3;
-  while (clock64() - t0 < cycles) x = x * 1664525u + 1013904223u;
-  if (x == 0x12345678u) *sink = (int)x;
+  while (clock64() - t0 < cycles)
+    x = x * 1664525u + 1013904223u;
+  if (x == 0x12345678u)
+    *sink = (int)x;
 }
 
 static uint64_t now_ns() {
@@ -103,8 +112,9 @@ struct Opts {
   bool continuous = false;
   bool gate = false;
   bool gate_skip_sync = false;
-  bool gate_narrow = false;  // gate only Enable+configure and Disable
-  bool keep_enabled = false; // Enable once at startup; cycles are Start / Stop+drain
+  bool gate_narrow = false; // gate only Enable+configure and Disable
+  bool keep_enabled =
+      false; // Enable once at startup; cycles are Start / Stop+drain
   bool gate_launch_only = false;
   bool at_exit = false;
   bool drain_ungated = false;
@@ -120,11 +130,12 @@ static CUpti_PCSamplingData alloc_pcdata(size_t npcs, size_t nstall) {
   CUpti_PCSamplingData d{};
   d.size = sizeof(d);
   d.collectNumPcs = npcs;
-  d.pPcData = (CUpti_PCSamplingPCData *)calloc(npcs, sizeof(CUpti_PCSamplingPCData));
+  d.pPcData =
+      (CUpti_PCSamplingPCData *)calloc(npcs, sizeof(CUpti_PCSamplingPCData));
   for (size_t i = 0; i < npcs; i++) {
     d.pPcData[i].size = sizeof(CUpti_PCSamplingPCData);
-    d.pPcData[i].stallReason =
-        (CUpti_PCSamplingStallReason *)calloc(nstall, sizeof(CUpti_PCSamplingStallReason));
+    d.pPcData[i].stallReason = (CUpti_PCSamplingStallReason *)calloc(
+        nstall, sizeof(CUpti_PCSamplingStallReason));
   }
   return d;
 }
@@ -136,7 +147,8 @@ static size_t g_nstall;
 static uint32_t *g_stallIdx;
 static CUpti_PCSamplingData g_cfgBuf, g_outBuf;
 
-// Stall reasons are only reported for an enabled context: Enable, read them, Disable.
+// Stall reasons are only reported for an enabled context: Enable, read them,
+// Disable.
 static void pcs_init_buffers() {
   CUpti_PCSamplingEnableParams ep{};
   ep.size = CUpti_PCSamplingEnableParamsSize;
@@ -149,7 +161,8 @@ static void pcs_init_buffers() {
   cuptiPCSamplingGetNumStallReasons(&np);
   g_stallIdx = (uint32_t *)calloc(g_nstall, sizeof(uint32_t));
   char **names = (char **)calloc(g_nstall, sizeof(char *));
-  for (size_t i = 0; i < g_nstall; i++) names[i] = (char *)calloc(CUPTI_STALL_REASON_STRING_SIZE, 1);
+  for (size_t i = 0; i < g_nstall; i++)
+    names[i] = (char *)calloc(CUPTI_STALL_REASON_STRING_SIZE, 1);
   CUpti_PCSamplingGetStallReasonsParams sp{};
   sp.size = CUpti_PCSamplingGetStallReasonsParamsSize;
   sp.ctx = g_ctx;
@@ -180,15 +193,19 @@ static CUptiResult pcs_enable() {
   cfg[0].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_STALL_REASON;
   cfg[0].attributeData.stallReasonData.stallReasonCount = g_nstall;
   cfg[0].attributeData.stallReasonData.pStallReasonIndex = g_stallIdx;
-  cfg[1].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_COLLECTION_MODE;
+  cfg[1].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_COLLECTION_MODE;
   cfg[1].attributeData.collectionModeData.collectionMode =
       o.continuous ? CUPTI_PC_SAMPLING_COLLECTION_MODE_CONTINUOUS
                    : CUPTI_PC_SAMPLING_COLLECTION_MODE_KERNEL_SERIALIZED;
-  cfg[2].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_ENABLE_START_STOP_CONTROL;
+  cfg[2].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_ENABLE_START_STOP_CONTROL;
   cfg[2].attributeData.enableStartStopControlData.enableStartStopControl = 1;
-  cfg[3].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_DATA_BUFFER;
+  cfg[3].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_DATA_BUFFER;
   cfg[3].attributeData.samplingDataBufferData.samplingDataBuffer = &g_cfgBuf;
-  cfg[4].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SCRATCH_BUFFER_SIZE;
+  cfg[4].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SCRATCH_BUFFER_SIZE;
   cfg[4].attributeData.scratchBufferSizeData.scratchBufferSize = 16u << 20;
   // One attribute per call, so a rejected one is named in the log.
   for (int i = 0; i < 5; i++) {
@@ -211,7 +228,8 @@ static CUptiResult pcs_start() {
   p.size = CUpti_PCSamplingStartParamsSize;
   p.ctx = g_ctx;
   CUptiResult r = cuptiPCSamplingStart(&p);
-  if (r == CUPTI_SUCCESS) g_sampling = true;
+  if (r == CUPTI_SUCCESS)
+    g_sampling = true;
   return r;
 }
 
@@ -230,11 +248,13 @@ static CUptiResult pcs_stop_drain(uint64_t *samples) {
     gp.size = CUpti_PCSamplingGetDataParamsSize;
     gp.ctx = g_ctx;
     gp.pcSamplingData = &g_outBuf;
-    if (cuptiPCSamplingGetData(&gp) != CUPTI_SUCCESS) break;
+    if (cuptiPCSamplingGetData(&gp) != CUPTI_SUCCESS)
+      break;
     for (size_t i = 0; i < g_outBuf.totalNumPcs; i++)
       for (size_t j = 0; j < g_outBuf.pPcData[i].stallReasonCount; j++)
         *samples += g_outBuf.pPcData[i].stallReason[j].samples;
-    if (g_outBuf.remainingNumPcs == 0) break;
+    if (g_outBuf.remainingNumPcs == 0)
+      break;
   }
   return r;
 }
@@ -249,8 +269,8 @@ static CUptiResult pcs_disable() {
 // ------------------------------------------------------------ requests
 
 enum Op { OP_NONE = 0, OP_ON, OP_OFF, OP_START, OP_STOP };
-static std::atomic<int> g_req{OP_NONE};   // posted by the control thread
-static std::atomic<int> g_done{OP_NONE};  // set by whoever performed it
+static std::atomic<int> g_req{OP_NONE};  // posted by the control thread
+static std::atomic<int> g_done{OP_NONE}; // set by whoever performed it
 static std::atomic<int> g_rc{0};
 static std::atomic<uint64_t> g_samples{0};
 static std::mutex g_opm;
@@ -259,8 +279,8 @@ static thread_local bool t_is_ctl;
 
 // ------------------------------------------------------------ gate
 
-// Writer-preferring: once closing, new driver calls wait at ENTER, and the closer
-// waits for calls already inside to reach EXIT.
+// Writer-preferring: once closing, new driver calls wait at ENTER, and the
+// closer waits for calls already inside to reach EXIT.
 static std::mutex g_gm;
 static std::condition_variable g_gcv;
 static bool g_closing;
@@ -268,24 +288,29 @@ static int g_inside;
 static thread_local int t_depth;
 
 static void gate_enter() {
-  if (t_depth++ > 0) return;
+  if (t_depth++ > 0)
+    return;
   std::unique_lock<std::mutex> l(g_gm);
   g_gcv.wait(l, [] { return !g_closing; });
   g_inside++;
 }
 
 static void gate_exit() {
-  if (--t_depth > 0) return;
+  if (--t_depth > 0)
+    return;
   std::lock_guard<std::mutex> l(g_gm);
-  if (--g_inside <= 1) g_gcv.notify_all();
+  if (--g_inside <= 1)
+    g_gcv.notify_all();
 }
 
-// A caller inside a gated driver call (an app thread in its callback) counts itself.
+// A caller inside a gated driver call (an app thread in its callback) counts
+// itself.
 static bool gate_close(uint64_t timeout_ns) {
   std::unique_lock<std::mutex> l(g_gm);
   g_closing = true;
   int self = t_depth > 0 ? 1 : 0;
-  if (!g_gcv.wait_for(l, std::chrono::nanoseconds(timeout_ns), [&] { return g_inside == self; })) {
+  if (!g_gcv.wait_for(l, std::chrono::nanoseconds(timeout_ns),
+                      [&] { return g_inside == self; })) {
     g_closing = false;
     g_gcv.notify_all();
     return false;
@@ -299,35 +324,35 @@ static void gate_open() {
   g_gcv.notify_all();
 }
 
-static std::atomic<uint64_t> g_gate_waits_ns{0}, g_gate_timeouts{0}, g_gate_wait_max_ns{0},
-    g_op_max_ns{0};
+static std::atomic<uint64_t> g_gate_waits_ns{0}, g_gate_timeouts{0},
+    g_gate_wait_max_ns{0}, g_op_max_ns{0};
 
 static bool is_sync(CUpti_CallbackId id) {
   switch (id) {
-    case CUPTI_DRIVER_TRACE_CBID_cuStreamSynchronize:
-    case CUPTI_DRIVER_TRACE_CBID_cuStreamSynchronize_ptsz:
-    case CUPTI_DRIVER_TRACE_CBID_cuEventSynchronize:
-    case CUPTI_DRIVER_TRACE_CBID_cuCtxSynchronize:
-      return true;
+  case CUPTI_DRIVER_TRACE_CBID_cuStreamSynchronize:
+  case CUPTI_DRIVER_TRACE_CBID_cuStreamSynchronize_ptsz:
+  case CUPTI_DRIVER_TRACE_CBID_cuEventSynchronize:
+  case CUPTI_DRIVER_TRACE_CBID_cuCtxSynchronize:
+    return true;
   }
   return false;
 }
 
 static bool is_launch(CUpti_CallbackId id) {
   switch (id) {
-    case CUPTI_DRIVER_TRACE_CBID_cuLaunch:
-    case CUPTI_DRIVER_TRACE_CBID_cuLaunchGrid:
-    case CUPTI_DRIVER_TRACE_CBID_cuLaunchGridAsync:
-    case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel:
-    case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel_ptsz:
-    case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernelEx:
-    case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernelEx_ptsz:
-    case CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernel:
-    case CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernel_ptsz:
-    case CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernelMultiDevice:
-    case CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch:
-    case CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz:
-      return true;
+  case CUPTI_DRIVER_TRACE_CBID_cuLaunch:
+  case CUPTI_DRIVER_TRACE_CBID_cuLaunchGrid:
+  case CUPTI_DRIVER_TRACE_CBID_cuLaunchGridAsync:
+  case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel:
+  case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel_ptsz:
+  case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernelEx:
+  case CUPTI_DRIVER_TRACE_CBID_cuLaunchKernelEx_ptsz:
+  case CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernel:
+  case CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernel_ptsz:
+  case CUPTI_DRIVER_TRACE_CBID_cuLaunchCooperativeKernelMultiDevice:
+  case CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch:
+  case CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz:
+    return true;
   }
   return false;
 }
@@ -339,9 +364,9 @@ static void atomic_max(std::atomic<uint64_t> &a, uint64_t v) {
 }
 
 // Performs the posted request, if any, on the calling thread.
-// Runs fn with the gate closed (when --gate). False if the gate didn't close in time.
-template <typename F>
-static bool gated(F fn) {
+// Runs fn with the gate closed (when --gate). False if the gate didn't close in
+// time.
+template <typename F> static bool gated(F fn) {
   uint64_t g0 = now_ns();
   if (o.gate && !gate_close(2000000000ull)) {
     g_gate_timeouts++;
@@ -352,17 +377,21 @@ static bool gated(F fn) {
   atomic_max(g_gate_wait_max_ns, g1 - g0);
   fn();
   atomic_max(g_op_max_ns, now_ns() - g1);
-  if (o.gate) gate_open();
+  if (o.gate)
+    gate_open();
   return true;
 }
 
 static void perform_pending() {
   int op = g_req.load(std::memory_order_acquire);
-  if (op == OP_NONE || t_in_op) return;
+  if (op == OP_NONE || t_in_op)
+    return;
   std::unique_lock<std::mutex> l(g_opm, std::try_to_lock);
-  if (!l.owns_lock()) return;
+  if (!l.owns_lock())
+    return;
   op = g_req.load(std::memory_order_acquire);
-  if (op == OP_NONE) return;
+  if (op == OP_NONE)
+    return;
   t_in_op = true;
   CUptiResult r = CUPTI_SUCCESS;
   bool ok = true;
@@ -384,11 +413,13 @@ static void perform_pending() {
     });
   } else if (op == OP_ON && o.gate_narrow) {
     ok = gated([&] { r = pcs_enable(); });
-    if (ok && r == CUPTI_SUCCESS) r = pcs_start();
+    if (ok && r == CUPTI_SUCCESS)
+      r = pcs_start();
   } else if (op == OP_ON) {
     ok = gated([&] {
       r = pcs_enable();
-      if (r == CUPTI_SUCCESS) r = pcs_start();
+      if (r == CUPTI_SUCCESS)
+        r = pcs_start();
     });
   } else if (o.gate_narrow) {
     // Stop+drain once; a retry after a gate timeout only redoes the Disable.
@@ -400,18 +431,21 @@ static void perform_pending() {
       stopped = true;
     }
     ok = gated([&] { r = pcs_disable(); });
-    if (ok) stopped = false;
+    if (ok)
+      stopped = false;
   } else {
     ok = gated([&] {
       uint64_t s = 0;
       r = pcs_stop_drain(&s);
       CUptiResult rd = pcs_disable();
-      if (r == CUPTI_SUCCESS) r = rd;
+      if (r == CUPTI_SUCCESS)
+        r = rd;
       g_samples += s;
     });
   }
   t_in_op = false;
-  if (!ok) return;  // retried by the caller
+  if (!ok)
+    return; // retried by the caller
   g_rc = r;
   g_req = OP_NONE;
   g_done = op;
@@ -422,13 +456,15 @@ static std::atomic<uint64_t> g_drains{0};
 // One GetData, as parcagpu does on API EXITs while a window is open.
 static void drain_once() {
   std::lock_guard<std::mutex> l(g_drainm);
-  if (!g_sampling) return;
+  if (!g_sampling)
+    return;
   g_drainBuf.totalNumPcs = g_drainBuf.remainingNumPcs = 0;
   CUpti_PCSamplingGetDataParams gp{};
   gp.size = CUpti_PCSamplingGetDataParamsSize;
   gp.ctx = g_ctx;
   gp.pcSamplingData = &g_drainBuf;
-  if (cuptiPCSamplingGetData(&gp) != CUPTI_SUCCESS) return;
+  if (cuptiPCSamplingGetData(&gp) != CUPTI_SUCCESS)
+    return;
   uint64_t n = 0;
   for (size_t i = 0; i < g_drainBuf.totalNumPcs; i++)
     for (size_t j = 0; j < g_drainBuf.pPcData[i].stallReasonCount; j++)
@@ -437,19 +473,26 @@ static void drain_once() {
   g_drains++;
 }
 
-static void CUPTIAPI callback(void *, CUpti_CallbackDomain dom, CUpti_CallbackId id, const void *data) {
-  if (dom != CUPTI_CB_DOMAIN_DRIVER_API) return;
+static void CUPTIAPI callback(void *, CUpti_CallbackDomain dom,
+                              CUpti_CallbackId id, const void *data) {
+  if (dom != CUPTI_CB_DOMAIN_DRIVER_API)
+    return;
   auto *cb = (const CUpti_CallbackData *)data;
   bool gated_call = o.gate && !t_in_op && !(o.gate_skip_sync && is_sync(id)) &&
                     !(o.gate_launch_only && !is_launch(id));
   bool enter = cb->callbackSite == CUPTI_API_ENTER;
-  if (gated_call && enter) gate_enter();
+  if (gated_call && enter)
+    gate_enter();
   if (enter != o.at_exit) {
-    if ((o.mode == "app" || o.mode == "hybrid") && !t_is_ctl) perform_pending();
-    if (o.mode == "selfcb" && t_is_ctl) perform_pending();
+    if ((o.mode == "app" || o.mode == "hybrid") && !t_is_ctl)
+      perform_pending();
+    if (o.mode == "selfcb" && t_is_ctl)
+      perform_pending();
   }
-  if (!enter && o.drain_ungated && !t_is_ctl && !t_in_op) drain_once();
-  if (gated_call && !enter) gate_exit();
+  if (!enter && o.drain_ungated && !t_is_ctl && !t_in_op)
+    drain_once();
+  if (gated_call && !enter)
+    gate_exit();
 }
 
 // ------------------------------------------------------------ threads
@@ -477,7 +520,8 @@ static void *app_main(void *arg) {
   while (!g_stop) {
     cudaMemcpyAsync(b, a, n, cudaMemcpyDeviceToDevice, s);
     spin_k<<<8, 128, 0, s>>>(cycles, sink);
-    if (++i % 8 == 0) cudaStreamSynchronize(s);
+    if (++i % 8 == 0)
+      cudaStreamSynchronize(s);
     (*g_progress)[idx]++;
   }
   cudaStreamSynchronize(s);
@@ -487,15 +531,17 @@ static void *app_main(void *arg) {
 static bool wait_done(int op) {
   uint64_t t = now_ns();
   while (g_done.load(std::memory_order_acquire) != op) {
-    if (g_stop) return false;
+    if (g_stop)
+      return false;
     if (o.mode == "selfcb") {
       CUcontext c;
-      cuCtxGetCurrent(&c);  // its ENTER callback performs the request
+      cuCtxGetCurrent(&c); // its ENTER callback performs the request
     } else {
       usleep(200);
     }
     g_ctl_beat++;
-    if (now_ns() - t > 30ull * 1000000000ull) return false;
+    if (now_ns() - t > 30ull * 1000000000ull)
+      return false;
   }
   return true;
 }
@@ -504,7 +550,8 @@ static void request(int op) {
   g_done = OP_NONE;
   if (o.mode == "thread") {
     g_req = op;
-    while (g_req.load() != OP_NONE && !g_stop) perform_pending();
+    while (g_req.load() != OP_NONE && !g_stop)
+      perform_pending();
     return;
   }
   g_req = op;
@@ -521,37 +568,61 @@ static void *ctl_main(void *) {
     while (!g_stop && !gated([&] { r = pcs_enable(); })) {
     }
     t_in_op = false;
-    if (r != CUPTI_SUCCESS) logj("op_err", "\"op\":\"enable\",\"rc\":%d,\"cycle\":%d", (int)r, c);
+    if (r != CUPTI_SUCCESS)
+      logj("op_err", "\"op\":\"enable\",\"rc\":%d,\"cycle\":%d", (int)r, c);
     request(OP_START);
-    if (!wait_done(OP_START)) { logj("ctl_timeout", "\"op\":\"start\",\"cycle\":%d", c); fails++; continue; }
+    if (!wait_done(OP_START)) {
+      logj("ctl_timeout", "\"op\":\"start\",\"cycle\":%d", c);
+      fails++;
+      continue;
+    }
     usleep((useconds_t)(o.window_ms * 1000));
     request(OP_STOP);
-    if (!wait_done(OP_STOP)) { logj("ctl_timeout", "\"op\":\"stop\",\"cycle\":%d", c); fails++; continue; }
+    if (!wait_done(OP_STOP)) {
+      logj("ctl_timeout", "\"op\":\"stop\",\"cycle\":%d", c);
+      fails++;
+      continue;
+    }
     t_in_op = true;
     while (!g_stop && !gated([&] { r = pcs_disable(); })) {
     }
     t_in_op = false;
-    if (r != CUPTI_SUCCESS) logj("op_err", "\"op\":\"disable\",\"rc\":%d,\"cycle\":%d", (int)r, c);
+    if (r != CUPTI_SUCCESS)
+      logj("op_err", "\"op\":\"disable\",\"rc\":%d,\"cycle\":%d", (int)r, c);
     g_cycles++;
     g_ctl_beat++;
     usleep((useconds_t)(o.gap_ms * 1000));
   }
   for (int c = 0; c < o.cycles && !g_stop && o.mode != "hybrid"; c++) {
     request(OP_ON);
-    if (!wait_done(OP_ON)) { logj("ctl_timeout", "\"op\":\"on\",\"cycle\":%d", c); fails++; continue; }
-    if (g_rc != CUPTI_SUCCESS) logj("op_err", "\"op\":\"on\",\"rc\":%d,\"cycle\":%d", (int)g_rc, c);
+    if (!wait_done(OP_ON)) {
+      logj("ctl_timeout", "\"op\":\"on\",\"cycle\":%d", c);
+      fails++;
+      continue;
+    }
+    if (g_rc != CUPTI_SUCCESS)
+      logj("op_err", "\"op\":\"on\",\"rc\":%d,\"cycle\":%d", (int)g_rc, c);
     usleep((useconds_t)(o.window_ms * 1000));
     request(OP_OFF);
-    if (!wait_done(OP_OFF)) { logj("ctl_timeout", "\"op\":\"off\",\"cycle\":%d", c); fails++; continue; }
-    if (g_rc != CUPTI_SUCCESS) logj("op_err", "\"op\":\"off\",\"rc\":%d,\"cycle\":%d", (int)g_rc, c);
+    if (!wait_done(OP_OFF)) {
+      logj("ctl_timeout", "\"op\":\"off\",\"cycle\":%d", c);
+      fails++;
+      continue;
+    }
+    if (g_rc != CUPTI_SUCCESS)
+      logj("op_err", "\"op\":\"off\",\"rc\":%d,\"cycle\":%d", (int)g_rc, c);
     g_cycles++;
     g_ctl_beat++;
     usleep((useconds_t)(o.gap_ms * 1000));
   }
-  logj("ctl_done", "\"cycles\":%llu,\"timeouts\":%llu,\"gate_wait_ms\":%.1f,\"gate_timeouts\":%llu,\"gate_wait_max_ms\":%.1f,\"op_max_ms\":%.1f,\"drains\":%llu",
-       (unsigned long long)g_cycles.load(), (unsigned long long)fails, g_gate_waits_ns.load() / 1e6,
-       (unsigned long long)g_gate_timeouts.load(), g_gate_wait_max_ns.load() / 1e6,
-       g_op_max_ns.load() / 1e6, (unsigned long long)g_drains.load());
+  logj("ctl_done",
+       "\"cycles\":%llu,\"timeouts\":%llu,\"gate_wait_ms\":%.1f,\"gate_"
+       "timeouts\":%llu,\"gate_wait_max_ms\":%.1f,\"op_max_ms\":%.1f,"
+       "\"drains\":%llu",
+       (unsigned long long)g_cycles.load(), (unsigned long long)fails,
+       g_gate_waits_ns.load() / 1e6, (unsigned long long)g_gate_timeouts.load(),
+       g_gate_wait_max_ns.load() / 1e6, g_op_max_ns.load() / 1e6,
+       (unsigned long long)g_drains.load());
   g_stop = true;
   return nullptr;
 }
@@ -565,14 +636,17 @@ static void *watchdog_main(void *) {
     uint64_t total = 0;
     for (int i = 0; i < o.app_threads; i++) {
       uint64_t p = (*g_progress)[i];
-      if (p == last[i]) moved = false;
+      if (p == last[i])
+        moved = false;
       last[i] = p;
       total += p;
     }
     uint64_t beat = g_ctl_beat;
-    if (beat == last_beat) moved = false;
+    if (beat == last_beat)
+      moved = false;
     last_beat = beat;
-    if (moved) last_change = now_ns();
+    if (moved)
+      last_change = now_ns();
     if (now_ns() - last_report > 5000000000ull) {
       logj("progress", "\"cycles\":%llu,\"app_iters\":%llu,\"samples\":%llu",
            (unsigned long long)g_cycles.load(), (unsigned long long)total,
@@ -581,15 +655,21 @@ static void *watchdog_main(void *) {
     }
     if (now_ns() - last_change > (uint64_t)(o.hang_s * 1e9)) {
       std::string per;
-      for (int i = 0; i < o.app_threads; i++) per += std::to_string(last[i]) + " ";
-      logj("HANG", "\"mode\":\"%s\",\"cycles\":%llu,\"app_iters\":\"%s\",\"pending\":%d",
-           o.mode.c_str(), (unsigned long long)g_cycles.load(), per.c_str(), g_req.load());
+      for (int i = 0; i < o.app_threads; i++)
+        per += std::to_string(last[i]) + " ";
+      logj(
+          "HANG",
+          "\"mode\":\"%s\",\"cycles\":%llu,\"app_iters\":\"%s\",\"pending\":%d",
+          o.mode.c_str(), (unsigned long long)g_cycles.load(), per.c_str(),
+          g_req.load());
       fflush(stdout);
       if (getenv("RELRACE_GDB")) {
         char cmd[256];
-        snprintf(cmd, sizeof cmd, "gdb -p %d -batch -ex 'thread apply all bt 40' > %s 2>&1", getpid(),
-                 getenv("RELRACE_GDB"));
-        if (system(cmd) != 0) fprintf(stderr, "gdb failed\n");
+        snprintf(cmd, sizeof cmd,
+                 "gdb -p %d -batch -ex 'thread apply all bt 40' > %s 2>&1",
+                 getpid(), getenv("RELRACE_GDB"));
+        if (system(cmd) != 0)
+          fprintf(stderr, "gdb failed\n");
       }
       _exit(3);
     }
@@ -598,40 +678,83 @@ static void *watchdog_main(void *) {
 }
 
 int main(int argc, char **argv) {
-  static struct option lo[] = {{"mode", 1, 0, 'm'},   {"app-threads", 1, 0, 'a'},
-                               {"cycles", 1, 0, 'c'}, {"window-ms", 1, 0, 'w'},
-                               {"gap-ms", 1, 0, 'g'}, {"hang-s", 1, 0, 'h'},
-                               {"no-subscribe", 0, 0, 'n'}, {"kernel-us", 1, 0, 'k'},
-                               {"continuous", 0, 0, 'C'}, {"gate", 0, 0, 'G'},
-                               {"gate-skip-sync", 0, 0, 'S'}, {"gate-narrow", 0, 0, 'N'},
+  static struct option lo[] = {{"mode", 1, 0, 'm'},
+                               {"app-threads", 1, 0, 'a'},
+                               {"cycles", 1, 0, 'c'},
+                               {"window-ms", 1, 0, 'w'},
+                               {"gap-ms", 1, 0, 'g'},
+                               {"hang-s", 1, 0, 'h'},
+                               {"no-subscribe", 0, 0, 'n'},
+                               {"kernel-us", 1, 0, 'k'},
+                               {"continuous", 0, 0, 'C'},
+                               {"gate", 0, 0, 'G'},
+                               {"gate-skip-sync", 0, 0, 'S'},
+                               {"gate-narrow", 0, 0, 'N'},
                                {"keep-enabled", 0, 0, 'K'},
                                {"gate-launch-only", 0, 0, 'L'},
-                               {"at-exit", 0, 0, 'X'}, {"drain-ungated", 0, 0, 'D'},
+                               {"at-exit", 0, 0, 'X'},
+                               {"drain-ungated", 0, 0, 'D'},
                                {0, 0, 0, 0}};
   int ch;
   while ((ch = getopt_long(argc, argv, "", lo, nullptr)) != -1) {
     switch (ch) {
-      case 'm': o.mode = optarg; break;
-      case 'a': o.app_threads = atoi(optarg); break;
-      case 'c': o.cycles = atoi(optarg); break;
-      case 'w': o.window_ms = atof(optarg); break;
-      case 'g': o.gap_ms = atof(optarg); break;
-      case 'h': o.hang_s = atof(optarg); break;
-      case 'n': o.subscribe = false; break;
-      case 'k': o.kernel_us = atof(optarg); break;
-      case 'C': o.continuous = true; break;
-      case 'G': o.gate = true; break;
-      case 'S': o.gate = o.gate_skip_sync = true; break;
-      case 'N': o.gate = o.gate_narrow = true; break;
-      case 'K': o.keep_enabled = true; break;
-      case 'L': o.gate = o.gate_launch_only = true; break;
-      case 'X': o.at_exit = true; break;
-      case 'D': o.drain_ungated = true; break;
-      default: return 2;
+    case 'm':
+      o.mode = optarg;
+      break;
+    case 'a':
+      o.app_threads = atoi(optarg);
+      break;
+    case 'c':
+      o.cycles = atoi(optarg);
+      break;
+    case 'w':
+      o.window_ms = atof(optarg);
+      break;
+    case 'g':
+      o.gap_ms = atof(optarg);
+      break;
+    case 'h':
+      o.hang_s = atof(optarg);
+      break;
+    case 'n':
+      o.subscribe = false;
+      break;
+    case 'k':
+      o.kernel_us = atof(optarg);
+      break;
+    case 'C':
+      o.continuous = true;
+      break;
+    case 'G':
+      o.gate = true;
+      break;
+    case 'S':
+      o.gate = o.gate_skip_sync = true;
+      break;
+    case 'N':
+      o.gate = o.gate_narrow = true;
+      break;
+    case 'K':
+      o.keep_enabled = true;
+      break;
+    case 'L':
+      o.gate = o.gate_launch_only = true;
+      break;
+    case 'X':
+      o.at_exit = true;
+      break;
+    case 'D':
+      o.drain_ungated = true;
+      break;
+    default:
+      return 2;
     }
   }
-  if (o.mode != "thread" && o.mode != "selfcb" && o.mode != "app" && o.mode != "hybrid") return 2;
-  if ((o.mode != "thread" || o.gate) && !o.subscribe) return 2;
+  if (o.mode != "thread" && o.mode != "selfcb" && o.mode != "app" &&
+      o.mode != "hybrid")
+    return 2;
+  if ((o.mode != "thread" || o.gate) && !o.subscribe)
+    return 2;
 
   cuInit(0);
   CUdevice dev;
@@ -645,22 +768,28 @@ int main(int argc, char **argv) {
     cuptiEnableDomain(1, g_sub, CUPTI_CB_DOMAIN_RUNTIME_API);
   }
   pcs_init_buffers();
-  if (o.keep_enabled && pcs_enable() != CUPTI_SUCCESS) return 1;
-  logj("start", "\"mode\":\"%s\",\"app_threads\":%d,\"cycles\":%d,\"subscribe\":%d", o.mode.c_str(),
-       o.app_threads, o.cycles, o.subscribe);
+  if (o.keep_enabled && pcs_enable() != CUPTI_SUCCESS)
+    return 1;
+  logj("start",
+       "\"mode\":\"%s\",\"app_threads\":%d,\"cycles\":%d,\"subscribe\":%d",
+       o.mode.c_str(), o.app_threads, o.cycles, o.subscribe);
 
   g_progress = new std::vector<std::atomic<uint64_t>>(o.app_threads);
   std::vector<pthread_t> apps(o.app_threads);
-  for (int i = 0; i < o.app_threads; i++) pthread_create(&apps[i], nullptr, app_main, (void *)(intptr_t)i);
+  for (int i = 0; i < o.app_threads; i++)
+    pthread_create(&apps[i], nullptr, app_main, (void *)(intptr_t)i);
   pthread_t ctl, wd;
   pthread_create(&wd, nullptr, watchdog_main, nullptr);
   pthread_create(&ctl, nullptr, ctl_main, nullptr);
   pthread_join(ctl, nullptr);
-  for (auto &t : apps) pthread_join(t, nullptr);
+  for (auto &t : apps)
+    pthread_join(t, nullptr);
   uint64_t total = 0;
-  for (auto &p : *g_progress) total += p;
-  logj("done", "\"mode\":\"%s\",\"cycles\":%llu,\"app_iters\":%llu,\"samples\":%llu", o.mode.c_str(),
-       (unsigned long long)g_cycles.load(), (unsigned long long)total,
-       (unsigned long long)g_samples.load());
+  for (auto &p : *g_progress)
+    total += p;
+  logj("done",
+       "\"mode\":\"%s\",\"cycles\":%llu,\"app_iters\":%llu,\"samples\":%llu",
+       o.mode.c_str(), (unsigned long long)g_cycles.load(),
+       (unsigned long long)total, (unsigned long long)g_samples.load());
   return 0;
 }

@@ -58,10 +58,10 @@ thread_local bool t_parked = false;  // left g_inside to close the gate
 thread_local bool t_bypass = false;
 
 std::atomic<uint64_t> g_closes{0}, g_timeouts{0}, g_waitNs{0}, g_maxWaitNs{0},
-    g_maxHeldNs{0}, g_windowWaits{0}, g_maxWindowWaitNs{0},
-    g_overdueCloses{0}, g_windowFailOpens{0}, g_enterFailOpens{0};
-uint64_t g_closedAtNs = 0;    // the owner's, while closed
-uint64_t g_lastStatsNs = 0;   // under g_mutex
+    g_maxHeldNs{0}, g_windowWaits{0}, g_maxWindowWaitNs{0}, g_overdueCloses{0},
+    g_windowFailOpens{0}, g_enterFailOpens{0};
+uint64_t g_closedAtNs = 0;  // the owner's, while closed
+uint64_t g_lastStatsNs = 0; // under g_mutex
 
 uint64_t nowNs() {
   struct timespec ts;
@@ -164,7 +164,8 @@ void waitAtGate(bool internal) {
         g_enterFailOpens.fetch_add(1, std::memory_order_relaxed);
         break;
       }
-      g_cv.wait_for(lock, std::chrono::nanoseconds(kEnterWaitNs - (now - start)));
+      g_cv.wait_for(lock,
+                    std::chrono::nanoseconds(kEnterWaitNs - (now - start)));
       continue;
     }
     Window *w = blocking();
@@ -304,8 +305,7 @@ Closed::Closed(uint64_t timeoutNs, bool backoff) {
   bool got = g_cv.wait_until(lock, deadline, [] { return !g_closing.load(); });
   if (got) {
     g_closing.store(true);
-    got = g_cv.wait_until(lock, deadline,
-                          [] { return g_inside.load() == 0; });
+    got = g_cv.wait_until(lock, deadline, [] { return g_inside.load() == 0; });
     if (!got) {
       g_closing.store(false);
       g_cv.notify_all();

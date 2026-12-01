@@ -122,8 +122,9 @@ bool run(const char *name, int apps, std::chrono::milliseconds dur,
   ts.emplace_back(releaseThread);
   std::thread stuckThread;
   if (stuck) // a call that stays in the driver longer than closers wait
-    stuckThread = std::thread(
-        [] { call(kMemcpy, 0, false, (int)(3 * gate::kCloseTimeoutNs / 1000)); });
+    stuckThread = std::thread([] {
+      call(kMemcpy, 0, false, (int)(3 * gate::kCloseTimeoutNs / 1000));
+    });
   std::this_thread::sleep_for(dur);
   g_stop = true;
   for (auto &t : ts)

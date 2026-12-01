@@ -52,8 +52,8 @@ struct procctl_header { /* region offset 0; written once, before sealing */
   uint64_t instance_id; /* random; the state block repeats it */
 };
 
-struct procctl_ctrl {    /* region offset page_size; written by the owner agent */
-  uint64_t seq;          /* seqlock: odd while writing; an even value is a generation */
+struct procctl_ctrl { /* region offset page_size; written by the owner agent */
+  uint64_t seq; /* seqlock: odd while writing; an even value is a generation */
   uint64_t owner_id;     /* 0 = no owner */
   uint64_t heartbeat_ns; /* the owner's clock; changes while it is alive */
   uint64_t lease_ns;     /* no heartbeat change for this long = no owner */
@@ -68,14 +68,16 @@ struct procctl_state {  /* in this process's memory, at header.state_addr */
   uint64_t seq;         /* seqlock */
   uint64_t instance_id; /* = header.instance_id */
   uint64_t applied_gen; /* latest generation applied (acked) */
-  uint32_t pid;         /* getpid() of the writer: a forked child's copy is stale */
-  uint32_t len;         /* consumer state bytes that follow */
+  uint32_t pid; /* getpid() of the writer: a forked child's copy is stale */
+  uint32_t len; /* consumer state bytes that follow */
 };
 
-#define PROCCTL_RELEASED 1u /* procctl_ctrl.flags: the owner left; a successor may claim now */
+#define PROCCTL_RELEASED                                                       \
+  1u /* procctl_ctrl.flags: the owner left; a successor may claim now */
 
 /* Bytes of state_storage for state_capacity bytes of consumer state. */
-#define PROCCTL_STATE_SIZE(cap) (((sizeof(struct procctl_state) + (size_t)(cap)) + 7u) & ~(size_t)7u)
+#define PROCCTL_STATE_SIZE(cap)                                                \
+  (((sizeof(struct procctl_state) + (size_t)(cap)) + 7u) & ~(size_t)7u)
 #define PROCCTL_MAX_STATE_SIZE 65536u
 
 #ifdef __cplusplus
@@ -93,10 +95,12 @@ typedef struct procctl {
 
 typedef struct procctl_config {
   const char *consumer;      /* [a-z0-9_]{1,31} */
-  uint32_t schema_version;   /* yours: tells the agent how to read your payload and state */
+  uint32_t schema_version;   /* yours: tells the agent how to read your payload
+                                and state */
   uint32_t payload_capacity; /* largest payload the agent may send */
   uint32_t state_capacity;   /* largest state you will report */
-  void *state_storage;       /* PROCCTL_STATE_SIZE(state_capacity) bytes, 8-aligned, static */
+  void *state_storage; /* PROCCTL_STATE_SIZE(state_capacity) bytes, 8-aligned,
+                          static */
 } procctl_config_t;
 
 /* Creates and maps the region. 0 or -errno; on error, run on your defaults. */
@@ -108,7 +112,8 @@ PROCCTL_DEF int procctl_init(procctl_t *ctx, const procctl_config_t *cfg);
  * defaults, *gen set; -EAGAIN = mid-write, try again later; -E2BIG = buf too
  * small (the generation is skipped); -ENODEV = not initialized. Each
  * generation is returned to exactly one caller. */
-static inline int procctl_poll(procctl_t *ctx, void *buf, size_t cap, uint64_t *gen);
+static inline int procctl_poll(procctl_t *ctx, void *buf, size_t cap,
+                               uint64_t *gen);
 
 /* Reports that generation gen is applied. 0, -ECHILD in a forked child, or
  * -ENODEV. */
@@ -116,7 +121,8 @@ PROCCTL_DEF int procctl_ack(procctl_t *ctx, uint64_t gen);
 
 /* Publishes your consumer state (up to state_capacity bytes). Rate-limit it:
  * the agent reads it with a seqlock. 0, -E2BIG, -ECHILD or -ENODEV. */
-PROCCTL_DEF int procctl_state_set(procctl_t *ctx, const void *state, size_t len);
+PROCCTL_DEF int procctl_state_set(procctl_t *ctx, const void *state,
+                                  size_t len);
 
 /* True when no agent owns the region, or its heartbeat stopped for longer than
  * its lease: revert to your defaults. Call it periodically (now_ns 0 = now).
@@ -132,35 +138,40 @@ PROCCTL_DEF void procctl_close(procctl_t *ctx);
 /* CLOCK_BOOTTIME in nanoseconds. */
 PROCCTL_DEF uint64_t procctl_now_ns(void);
 
-/* ---- internals (shared with the inline poll) ------------------------------ */
+/* ---- internals (shared with the inline poll) ------------------------------
+ */
 
 struct procctl__ctx {
-  const uint64_t *seq;   /* &ctrl->seq in the read-only mapping */
-  uint64_t last_seen;    /* atomic: generation last returned by poll */
+  const uint64_t *seq; /* &ctrl->seq in the read-only mapping */
+  uint64_t last_seen;  /* atomic: generation last returned by poll */
   const uint8_t *map;
   size_t map_size;
   struct procctl_state *state;
-  uint64_t hb_seen;      /* atomic: heartbeat last seen... */
-  uint64_t hb_local_ns;  /* atomic: ...and our clock when it changed */
+  uint64_t hb_seen;     /* atomic: heartbeat last seen... */
+  uint64_t hb_local_ns; /* atomic: ...and our clock when it changed */
   uint32_t state_capacity;
   uint32_t payload_capacity;
   uint32_t schema_version;
   int32_t fd;
-  int32_t pid;           /* pid that created the region */
-  int32_t lock;          /* atomic: serializes state writes */
-  int32_t expired;       /* atomic: last lease result */
+  int32_t pid;     /* pid that created the region */
+  int32_t lock;    /* atomic: serializes state writes */
+  int32_t expired; /* atomic: last lease result */
   int32_t ready;
   char consumer[32];
 };
 
-PROCCTL_DEF int procctl__poll_slow(struct procctl__ctx *c, uint64_t s, void *buf, size_t cap,
-                                   uint64_t *gen);
+PROCCTL_DEF int procctl__poll_slow(struct procctl__ctx *c, uint64_t s,
+                                   void *buf, size_t cap, uint64_t *gen);
 
-static inline int procctl_poll(procctl_t *ctx, void *buf, size_t cap, uint64_t *gen) {
+static inline int procctl_poll(procctl_t *ctx, void *buf, size_t cap,
+                               uint64_t *gen) {
   struct procctl__ctx *c = (struct procctl__ctx *)(void *)ctx->opaque;
-  if (__builtin_expect(!c->ready, 0)) return -19; /* -ENODEV */
+  if (__builtin_expect(!c->ready, 0))
+    return -19; /* -ENODEV */
   uint64_t s = __atomic_load_n(c->seq, __ATOMIC_ACQUIRE);
-  if (__builtin_expect(s == __atomic_load_n(&c->last_seen, __ATOMIC_RELAXED), 1)) return 0;
+  if (__builtin_expect(s == __atomic_load_n(&c->last_seen, __ATOMIC_RELAXED),
+                       1))
+    return 0;
   return procctl__poll_slow(c, s, buf, cap, gen);
 }
 
@@ -174,9 +185,10 @@ static inline int procctl_poll(procctl_t *ctx, void *buf, size_t cap, uint64_t *
 #ifndef PROCCTL_IMPLEMENTATION_DONE
 #define PROCCTL_IMPLEMENTATION_DONE
 
-#if !defined(__cplusplus) && defined(__STRICT_ANSI__) && !defined(_GNU_SOURCE) &&             \
-    !defined(_DEFAULT_SOURCE)
-#error "procctl implementation needs _GNU_SOURCE (or -std=gnu11): define it before any #include"
+#if !defined(__cplusplus) && defined(__STRICT_ANSI__) &&                       \
+    !defined(_GNU_SOURCE) && !defined(_DEFAULT_SOURCE)
+#error                                                                         \
+    "procctl implementation needs _GNU_SOURCE (or -std=gnu11): define it before any #include"
 #endif
 
 #include <errno.h>
@@ -203,11 +215,14 @@ static inline int procctl_poll(procctl_t *ctx, void *buf, size_t cap, uint64_t *
 #define F_SEAL_GROW 0x0004
 #endif
 
-PROCCTL__STATIC_ASSERT(sizeof(struct procctl__ctx) <= sizeof(procctl_t), "procctl_t too small");
+PROCCTL__STATIC_ASSERT(sizeof(struct procctl__ctx) <= sizeof(procctl_t),
+                       "procctl_t too small");
 
 #define PC__LOAD(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
 
-static struct procctl__ctx *pc__c(procctl_t *ctx) { return (struct procctl__ctx *)(void *)ctx->opaque; }
+static struct procctl__ctx *pc__c(procctl_t *ctx) {
+  return (struct procctl__ctx *)(void *)ctx->opaque;
+}
 
 static size_t pc__page(void) { return (size_t)sysconf(_SC_PAGESIZE); }
 
@@ -219,8 +234,9 @@ static const struct procctl_ctrl *pc__ctrl(const struct procctl__ctx *c) {
  * when the configuration changes. */
 static uint32_t pc__crc32c(const uint8_t *p, size_t n) {
   static const uint32_t t[16] = {
-      0x00000000u, 0x105ec76fu, 0x20bd8edeu, 0x30e349b1u, 0x417b1dbcu, 0x5125dad3u,
-      0x61c69362u, 0x7198540du, 0x82f63b78u, 0x92a8fc17u, 0xa24bb5a6u, 0xb21572c9u,
+      0x00000000u, 0x105ec76fu, 0x20bd8edeu, 0x30e349b1u,
+      0x417b1dbcu, 0x5125dad3u, 0x61c69362u, 0x7198540du,
+      0x82f63b78u, 0x92a8fc17u, 0xa24bb5a6u, 0xb21572c9u,
       0xc38d26c4u, 0xd3d3e1abu, 0xe330a81au, 0xf36e6f75u};
   uint32_t crc = ~0u;
   while (n--) {
@@ -239,17 +255,21 @@ PROCCTL_DEF uint64_t procctl_now_ns(void) {
 
 static uint64_t pc__random64(void) {
   uint64_t v = 0;
-  if (syscall(SYS_getrandom, &v, sizeof v, 1 /* GRND_NONBLOCK */) != (long)sizeof v)
+  if (syscall(SYS_getrandom, &v, sizeof v, 1 /* GRND_NONBLOCK */) !=
+      (long)sizeof v)
     v = procctl_now_ns() ^ ((uint64_t)getpid() << 32);
   return v ? v : 1;
 }
 
 static int pc__valid_consumer(const char *s) {
   size_t n = 0;
-  if (!s) return 0;
+  if (!s)
+    return 0;
   for (; s[n]; n++) {
     char ch = s[n];
-    if (n >= 31 || !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')) return 0;
+    if (n >= 31 ||
+        !((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_'))
+      return 0;
   }
   return n > 0;
 }
@@ -257,57 +277,74 @@ static int pc__valid_consumer(const char *s) {
 /* ---- state block (seqlock in our own memory) ----------------------------- */
 
 static int pc__state_begin(struct procctl__ctx *c) {
-  if (getpid() != c->pid) return -ECHILD; /* never write the parent's block */
+  if (getpid() != c->pid)
+    return -ECHILD; /* never write the parent's block */
   for (unsigned spins = 0;; spins++) {
     int exp = 0;
-    if (__atomic_compare_exchange_n(&c->lock, &exp, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
-    if (spins > 64) sched_yield();
+    if (__atomic_compare_exchange_n(&c->lock, &exp, 1, 0, __ATOMIC_ACQUIRE,
+                                    __ATOMIC_RELAXED))
+      break;
+    if (spins > 64)
+      sched_yield();
   }
-  __atomic_store_n(&c->state->seq, c->state->seq + 1, __ATOMIC_RELAXED); /* odd */
+  __atomic_store_n(&c->state->seq, c->state->seq + 1,
+                   __ATOMIC_RELAXED); /* odd */
   __atomic_thread_fence(__ATOMIC_RELEASE);
   return 0;
 }
 
 static void pc__state_end(struct procctl__ctx *c) {
-  __atomic_store_n(&c->state->seq, c->state->seq + 1, __ATOMIC_RELEASE); /* even */
+  __atomic_store_n(&c->state->seq, c->state->seq + 1,
+                   __ATOMIC_RELEASE); /* even */
   __atomic_store_n(&c->lock, 0, __ATOMIC_RELEASE);
 }
 
 PROCCTL_DEF int procctl_ack(procctl_t *ctx, uint64_t gen) {
   struct procctl__ctx *c = pc__c(ctx);
-  if (!c->ready) return -ENODEV;
+  if (!c->ready)
+    return -ENODEV;
   int r = pc__state_begin(c);
-  if (r) return r;
-  if (gen > c->state->applied_gen) c->state->applied_gen = gen;
+  if (r)
+    return r;
+  if (gen > c->state->applied_gen)
+    c->state->applied_gen = gen;
   pc__state_end(c);
   return 0;
 }
 
-PROCCTL_DEF int procctl_state_set(procctl_t *ctx, const void *state, size_t len) {
+PROCCTL_DEF int procctl_state_set(procctl_t *ctx, const void *state,
+                                  size_t len) {
   struct procctl__ctx *c = pc__c(ctx);
-  if (!c->ready) return -ENODEV;
-  if (len > c->state_capacity) return -E2BIG;
+  if (!c->ready)
+    return -ENODEV;
+  if (len > c->state_capacity)
+    return -E2BIG;
   int r = pc__state_begin(c);
-  if (r) return r;
+  if (r)
+    return r;
   memcpy((uint8_t *)c->state + sizeof *c->state, state, len);
   c->state->len = (uint32_t)len;
   pc__state_end(c);
   return 0;
 }
 
-/* ---- region ----------------------------------------------------------------- */
+/* ---- region -----------------------------------------------------------------
+ */
 
 static int pc__create(struct procctl__ctx *c) {
   size_t P = pc__page();
-  size_t area = (sizeof(struct procctl_ctrl) + c->payload_capacity + P - 1) / P * P;
+  size_t area =
+      (sizeof(struct procctl_ctrl) + c->payload_capacity + P - 1) / P * P;
   size_t total = P + area;
   char name[48];
   snprintf(name, sizeof name, "procctl:%s-v%d", c->consumer, PROCCTL_VERSION);
 
-  int fd = (int)syscall(SYS_memfd_create, name, MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
+  int fd = (int)syscall(SYS_memfd_create, name,
+                        MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL);
   if (fd < 0 && errno == EINVAL) /* kernels before 6.3 */
     fd = (int)syscall(SYS_memfd_create, name, MFD_CLOEXEC | MFD_ALLOW_SEALING);
-  if (fd < 0) return -errno;
+  if (fd < 0)
+    return -errno;
 
   struct procctl_header h;
   memset(&h, 0, sizeof h);
@@ -331,7 +368,8 @@ static int pc__create(struct procctl__ctx *c) {
   c->state->seq = 2;
 
   void *m = MAP_FAILED;
-  if (ftruncate(fd, (off_t)total) != 0 || pwrite(fd, &h, sizeof h, 0) != (ssize_t)sizeof h ||
+  if (ftruncate(fd, (off_t)total) != 0 ||
+      pwrite(fd, &h, sizeof h, 0) != (ssize_t)sizeof h ||
       fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) != 0 ||
       (m = mmap(NULL, total, PROT_READ, MAP_SHARED, fd, 0)) == MAP_FAILED) {
     int e = errno ? errno : EIO;
@@ -353,9 +391,12 @@ static int pc__create(struct procctl__ctx *c) {
 PROCCTL_DEF int procctl_init(procctl_t *ctx, const procctl_config_t *cfg) {
   struct procctl__ctx *c = pc__c(ctx);
   memset(ctx, 0, sizeof *ctx);
-  if (!cfg || !pc__valid_consumer(cfg->consumer)) return -EINVAL;
-  if (PROCCTL_STATE_SIZE(cfg->state_capacity) > PROCCTL_MAX_STATE_SIZE) return -E2BIG;
-  if (!cfg->state_storage || ((uintptr_t)cfg->state_storage & 7u)) return -EINVAL;
+  if (!cfg || !pc__valid_consumer(cfg->consumer))
+    return -EINVAL;
+  if (PROCCTL_STATE_SIZE(cfg->state_capacity) > PROCCTL_MAX_STATE_SIZE)
+    return -E2BIG;
+  if (!cfg->state_storage || ((uintptr_t)cfg->state_storage & 7u))
+    return -EINVAL;
   c->state = (struct procctl_state *)cfg->state_storage;
   c->state_capacity = cfg->state_capacity;
   c->payload_capacity = cfg->payload_capacity;
@@ -368,7 +409,8 @@ PROCCTL_DEF int procctl_init(procctl_t *ctx, const procctl_config_t *cfg) {
 
 PROCCTL_DEF void procctl_close(procctl_t *ctx) {
   struct procctl__ctx *c = pc__c(ctx);
-  if (!c->ready) return;
+  if (!c->ready)
+    return;
   c->ready = 0;
   munmap((void *)c->map, c->map_size);
   close(c->fd);
@@ -376,29 +418,39 @@ PROCCTL_DEF void procctl_close(procctl_t *ctx) {
 
 PROCCTL_DEF int procctl_reinit(procctl_t *ctx) {
   struct procctl__ctx *c = pc__c(ctx);
-  if (!c->ready) return -ENODEV;
+  if (!c->ready)
+    return -ENODEV;
   procctl_close(ctx);
   c->pid = getpid();
-  __atomic_store_n(&c->lock, 0, __ATOMIC_RELAXED); /* a thread of the parent may have held it */
+  __atomic_store_n(
+      &c->lock, 0,
+      __ATOMIC_RELAXED); /* a thread of the parent may have held it */
   return pc__create(c);
 }
 
-/* ---- configuration (seqlock reader) ---------------------------------------- */
+/* ---- configuration (seqlock reader) ----------------------------------------
+ */
 
-PROCCTL_DEF int procctl__poll_slow(struct procctl__ctx *c, uint64_t s, void *buf, size_t cap,
-                                   uint64_t *gen) {
+PROCCTL_DEF int procctl__poll_slow(struct procctl__ctx *c, uint64_t s,
+                                   void *buf, size_t cap, uint64_t *gen) {
   const struct procctl_ctrl *cb = pc__ctrl(c);
   uint64_t old = __atomic_load_n(&c->last_seen, __ATOMIC_RELAXED);
-  if (s == old) return 0;
-  if ((s & 1u) || s == 0) return -EAGAIN;
-  uint32_t n = PC__LOAD(cb->payload_len), crc = PC__LOAD(cb->payload_crc);
-  if (sizeof *cb + (size_t)n > c->map_size - pc__page()) return -EAGAIN; /* torn */
-  /* Claim the generation first, so exactly one caller gets it. */
-  if (!__atomic_compare_exchange_n(&c->last_seen, &old, s, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+  if (s == old)
     return 0;
-  if (n > cap) return -E2BIG;
+  if ((s & 1u) || s == 0)
+    return -EAGAIN;
+  uint32_t n = PC__LOAD(cb->payload_len), crc = PC__LOAD(cb->payload_crc);
+  if (sizeof *cb + (size_t)n > c->map_size - pc__page())
+    return -EAGAIN; /* torn */
+  /* Claim the generation first, so exactly one caller gets it. */
+  if (!__atomic_compare_exchange_n(&c->last_seen, &old, s, 0, __ATOMIC_RELAXED,
+                                   __ATOMIC_RELAXED))
+    return 0;
+  if (n > cap)
+    return -E2BIG;
   /* The agent writes the payload in 8-byte words; read it the same way. */
-  const uint64_t *src = (const uint64_t *)(const void *)((const uint8_t *)cb + sizeof *cb);
+  const uint64_t *src =
+      (const uint64_t *)(const void *)((const uint8_t *)cb + sizeof *cb);
   for (size_t off = 0; off < n; off += 8) {
     uint64_t w = __atomic_load_n(&src[off / 8], __ATOMIC_RELAXED);
     memcpy((uint8_t *)buf + off, &w, n - off < 8 ? n - off : 8);
@@ -406,19 +458,24 @@ PROCCTL_DEF int procctl__poll_slow(struct procctl__ctx *c, uint64_t s, void *buf
   __atomic_thread_fence(__ATOMIC_ACQUIRE);
   if (PC__LOAD(cb->seq) != s || pc__crc32c((const uint8_t *)buf, n) != crc) {
     /* Torn: hand the generation back so the next poll retries it. */
-    __atomic_compare_exchange_n(&c->last_seen, &s, old, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    __atomic_compare_exchange_n(&c->last_seen, &s, old, 0, __ATOMIC_RELAXED,
+                                __ATOMIC_RELAXED);
     return -EAGAIN;
   }
-  if (gen) *gen = s;
+  if (gen)
+    *gen = s;
   return n ? (int)n : -ENODATA;
 }
 
-/* ---- lease ------------------------------------------------------------------- */
+/* ---- lease
+ * ------------------------------------------------------------------- */
 
 PROCCTL_DEF bool procctl_lease_expired(procctl_t *ctx, uint64_t now_ns) {
   struct procctl__ctx *c = pc__c(ctx);
-  if (!c->ready) return true;
-  if (!now_ns) now_ns = procctl_now_ns();
+  if (!c->ready)
+    return true;
+  if (!now_ns)
+    now_ns = procctl_now_ns();
   const struct procctl_ctrl *cb = pc__ctrl(c);
   uint64_t owner = PC__LOAD(cb->owner_id), lease = PC__LOAD(cb->lease_ns);
   uint64_t hb = PC__LOAD(cb->heartbeat_ns);
@@ -426,10 +483,14 @@ PROCCTL_DEF bool procctl_lease_expired(procctl_t *ctx, uint64_t now_ns) {
     __atomic_store_n(&c->hb_seen, hb, __ATOMIC_RELAXED);
     __atomic_store_n(&c->hb_local_ns, now_ns, __ATOMIC_RELAXED);
   }
-  bool expired = owner == 0 ||
-                 (lease && now_ns - __atomic_load_n(&c->hb_local_ns, __ATOMIC_RELAXED) > lease);
+  bool expired =
+      owner == 0 ||
+      (lease &&
+       now_ns - __atomic_load_n(&c->hb_local_ns, __ATOMIC_RELAXED) > lease);
   if (__atomic_exchange_n(&c->expired, expired, __ATOMIC_RELAXED) && !expired)
-    __atomic_store_n(&c->last_seen, 0, __ATOMIC_RELAXED); /* recovered: deliver the current config again */
+    __atomic_store_n(
+        &c->last_seen, 0,
+        __ATOMIC_RELAXED); /* recovered: deliver the current config again */
   return expired;
 }
 

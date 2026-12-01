@@ -166,7 +166,7 @@ static constexpr double kPCInitialProbabilityAtDefaultRate = 0.02;
 static constexpr double kPCDefaultTargetRate = 100.0;
 
 struct PCRateController {
-  double targetRate = kPCDefaultTargetRate;       // immutable after init
+  double targetRate = kPCDefaultTargetRate; // immutable after init
   std::atomic<double> probability{kPCInitialProbabilityAtDefaultRate};
   std::atomic<uint64_t> samplesTotal{0};
   std::atomic<uint64_t> lastCheckNs{0};
@@ -485,7 +485,7 @@ struct BlockingState {
 thread_local BlockingState g_blockingState;
 
 static bool isNestedDriverBlocking(CUpti_CallbackDomain domain,
-                               uint32_t correlationId) {
+                                   uint32_t correlationId) {
   const auto &ss = g_blockingState;
   return domain == CUPTI_CB_DOMAIN_DRIVER_API && ss.runtimeActive &&
          ss.runtimeCorrelationId == correlationId;
@@ -529,7 +529,8 @@ static uint32_t blockingDeviceId(CUcontext ctx) {
 // endNs is taken at the top of the EXIT callback, before any PC-sampling
 // drain, so our own work is not counted as blocked time.
 static void blockingExit(CUpti_CallbackDomain domain, CUpti_CallbackId cbid,
-                     uint32_t correlationId, CUcontext ctx, uint64_t endNs) {
+                         uint32_t correlationId, CUcontext ctx,
+                         uint64_t endNs) {
   auto &ss = g_blockingState;
   uint64_t startNs;
   int signedCbid;
@@ -591,10 +592,9 @@ static void controllerMaybeUpdate() {
   if (!g_pcController.lastCheckNs.compare_exchange_strong(
           last, now, std::memory_order_acq_rel))
     return;
-  uint64_t total =
-      g_pcController.samplesTotal.load(std::memory_order_relaxed);
-  uint64_t lastTotal = g_pcController.lastCheckTotal.exchange(
-      total, std::memory_order_acq_rel);
+  uint64_t total = g_pcController.samplesTotal.load(std::memory_order_relaxed);
+  uint64_t lastTotal =
+      g_pcController.lastCheckTotal.exchange(total, std::memory_order_acq_rel);
   uint64_t delta = total - lastTotal;
   uint64_t elapsed = now - last;
   if (elapsed == 0)
@@ -604,8 +604,7 @@ static void controllerMaybeUpdate() {
       (observedRate - g_pcController.targetRate) / g_pcController.targetRate;
   if (std::abs(err) <= kPCControlTolerance)
     return;
-  double ratio =
-      g_pcController.targetRate / std::max(observedRate, 1e-3);
+  double ratio = g_pcController.targetRate / std::max(observedRate, 1e-3);
   ratio = std::clamp(ratio, 1.0 / kPCControlStepShrink, kPCControlStepGrow);
   double oldP = g_pcController.probability.load(std::memory_order_relaxed);
   double newP = std::clamp(oldP * ratio, kPCProbMin, kPCProbMax);
@@ -647,7 +646,7 @@ void init_debug() {
       double us = atof(blockingThresholdEnv);
       if (us >= 0.0) {
         g_blockingThresholdNs.store((uint64_t)(us * 1000.0),
-                                std::memory_order_relaxed);
+                                    std::memory_order_relaxed);
       }
     }
 
@@ -758,8 +757,7 @@ static void loadCupti() {
                  Cupti::pathEnv);
       return;
     }
-    PLOG_WARN(0, kLogComponent, "Ignoring %s: %s", Cupti::pathEnv,
-              dlerror());
+    PLOG_WARN(0, kLogComponent, "Ignoring %s: %s", Cupti::pathEnv, dlerror());
   }
 
   Dl_info info;
@@ -904,13 +902,16 @@ public:
                                         CUPTI_CB_DOMAIN_DRIVER_API);
     }
 
-    // Driver-API graph launches (cuGraphLaunch/_ptsz); not covered by setLaunch/
-    // setRuntimeCallbacks. Only these two cbids -- not setGraphCallbacks(), which
-    // also subscribes capture cbids that emit uncorrelated events.
-    proton::cupti::enableCallback<true>(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API,
+    // Driver-API graph launches (cuGraphLaunch/_ptsz); not covered by
+    // setLaunch/ setRuntimeCallbacks. Only these two cbids -- not
+    // setGraphCallbacks(), which also subscribes capture cbids that emit
+    // uncorrelated events.
+    proton::cupti::enableCallback<true>(1, subscriber,
+                                        CUPTI_CB_DOMAIN_DRIVER_API,
                                         CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch);
-    proton::cupti::enableCallback<true>(1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API,
-                                        CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz);
+    proton::cupti::enableCallback<true>(
+        1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API,
+        CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz);
 
     // Blocking-class callbacks for the cuda_blocking_call probe, when
     // PARCAGPU_BLOCKING_CALLS is set; under an agent, once it turns them on.
@@ -925,9 +926,9 @@ public:
                                           CUPTI_CB_DOMAIN_DRIVER_API,
                                           CUPTI_DRIVER_TRACE_CBID_cuModuleLoad);
     } else {
-      proton::cupti::enableCallback<false>(
-          1, subscriber, CUPTI_CB_DOMAIN_RESOURCE,
-          CUPTI_CBID_RESOURCE_CONTEXT_CREATED);
+      proton::cupti::enableCallback<false>(1, subscriber,
+                                           CUPTI_CB_DOMAIN_RESOURCE,
+                                           CUPTI_CBID_RESOURCE_CONTEXT_CREATED);
     }
 
     // NVTX goes through our own injection (nvtx_injection.cpp), not CUPTI.
@@ -988,9 +989,9 @@ public:
         proton::cupti::enableDomain<false>(0, subscriber,
                                            CUPTI_CB_DOMAIN_DRIVER_API);
       // Mirror the graph-launch callbacks enabled in init().
-      proton::cupti::enableCallback<false>(0, subscriber,
-                                           CUPTI_CB_DOMAIN_DRIVER_API,
-                                           CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch);
+      proton::cupti::enableCallback<false>(
+          0, subscriber, CUPTI_CB_DOMAIN_DRIVER_API,
+          CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch);
       proton::cupti::enableCallback<false>(
           0, subscriber, CUPTI_CB_DOMAIN_DRIVER_API,
           CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz);
@@ -1046,7 +1047,7 @@ public:
 private:
   std::atomic<bool> initialized{false};
   bool pcSamplingEnabled = false;
-  bool blockingCallsEnabled = false; // PARCAGPU_BLOCKING_CALLS
+  bool blockingCallsEnabled = false;  // PARCAGPU_BLOCKING_CALLS
   bool kernelActivityEnabled = false; // CONCURRENT_KERNEL activity
 
   // One record saying what parcagpu does in this process, so an agent log
@@ -1303,9 +1304,10 @@ private:
                      k->correlationId, k->graphId);
           // Skip both KERNEL_EXECUTED and activity_batch push. Without this,
           // the eBPF activity_batch consumer would emit a kernel_event for
-          // every rate-limited launch, producing orphan entries in parca-agent's
-          // timesAwaitingTraces map (no cuda_correlation USDT was emitted for
-          // these correlation IDs, so no trace will ever arrive to match them).
+          // every rate-limited launch, producing orphan entries in
+          // parca-agent's timesAwaitingTraces map (no cuda_correlation USDT was
+          // emitted for these correlation IDs, so no trace will ever arrive to
+          // match them).
           break;
         }
 
@@ -1419,313 +1421,316 @@ private:
       return;
     InternalScope internal;
     try {
-    auto &profiler = CuptiProfiler::instance();
+      auto &profiler = CuptiProfiler::instance();
 
-    // Not from resource callbacks: they run inside the driver, where
-    // applying a change can't close the gate.
-    if (domain != CUPTI_CB_DOMAIN_RESOURCE)
-      parcagpu::agentCtlPoll();
+      // Not from resource callbacks: they run inside the driver, where
+      // applying a change can't close the gate.
+      if (domain != CUPTI_CB_DOMAIN_RESOURCE)
+        parcagpu::agentCtlPoll();
 
-    if (domain == CUPTI_CB_DOMAIN_RESOURCE) {
-      const CUpti_ResourceData *resData =
-          static_cast<const CUpti_ResourceData *>(cbdata_void);
-      if (cbid == CUPTI_CBID_RESOURCE_CONTEXT_CREATED) {
-        device_info::onContextCreated(resData->context);
-        parcagpu::agentCtlAddContext(resData->context);
-      }
-
-      // The rest is for PC sampling (only if enabled)
-      if (!profiler.pcSamplingEnabled) {
-        return;
-      }
-
-      switch (cbid) {
-      case CUPTI_CBID_RESOURCE_MODULE_LOADED: {
-        const CUpti_ModuleResourceData *modData =
-            static_cast<const CUpti_ModuleResourceData *>(
-                resData->resourceDescriptor);
-        if (modData && modData->pCubin && modData->cubinSize > 0) {
-          PLOG_DEBUG(kLogComponent, "Module loaded: cubin=%p size=%zu",
-                     modData->pCubin, modData->cubinSize);
-          profiler.pcSampling.loadModule(
-              modData->pCubin, modData->cubinSize,
-              moduleLoadPaths.empty() ? "" : moduleLoadPaths.back());
+      if (domain == CUPTI_CB_DOMAIN_RESOURCE) {
+        const CUpti_ResourceData *resData =
+            static_cast<const CUpti_ResourceData *>(cbdata_void);
+        if (cbid == CUPTI_CBID_RESOURCE_CONTEXT_CREATED) {
+          device_info::onContextCreated(resData->context);
+          parcagpu::agentCtlAddContext(resData->context);
         }
-        break;
-      }
-      case CUPTI_CBID_RESOURCE_MODULE_UNLOAD_STARTING: {
-        const CUpti_ModuleResourceData *modData =
-            static_cast<const CUpti_ModuleResourceData *>(
-                resData->resourceDescriptor);
-        if (modData && modData->pCubin && modData->cubinSize > 0) {
-          PLOG_DEBUG(kLogComponent, "Module unloading: cubin=%p size=%zu",
-                     modData->pCubin, modData->cubinSize);
-          profiler.pcSampling.unloadModule(modData->pCubin, modData->cubinSize);
-        }
-        break;
-      }
-      case CUPTI_CBID_RESOURCE_CONTEXT_CREATED: {
-        CUcontext ctx = resData->context;
-        PLOG_DEBUG(kLogComponent, "Context created: %p", ctx);
-        // Under agent control a context is set up for PC sampling only once
-        // its device is granted (PCSampling::prepare), as on a GB10 the first
-        // process to enable it owns the GPU's sampler.
-        if (profiler.pcSampling.envSampling && !agentCtlConfig().active) {
-          // Inside the driver, with the new context not yet in use.
-          parcagpu::gate::Bypass bypass;
-          profiler.pcSampling.initialize(ctx, 0, 0);
-        }
-        break;
-      }
-      case CUPTI_CBID_RESOURCE_CONTEXT_DESTROY_STARTING: {
-        CUcontext ctx = resData->context;
-        PLOG_DEBUG(kLogComponent, "Context destroying: %p", ctx);
-        // Inside the driver, with the context no longer in use.
-        parcagpu::gate::Bypass bypass;
-        profiler.pcSampling.finalize(ctx);
-        break;
-      }
-      default:
-        break;
-      }
-    } else {
-      // Handle both Runtime and Driver API callbacks
-      const CUpti_CallbackData *cbdata =
-          static_cast<const CUpti_CallbackData *>(cbdata_void);
-      if (domain == CUPTI_CB_DOMAIN_DRIVER_API &&
-          cbid == CUPTI_DRIVER_TRACE_CBID_cuModuleLoad) {
-        if (cbdata->callbackSite == CUPTI_API_ENTER) {
-          const auto *params =
-              static_cast<const cuModuleLoad_params *>(cbdata->functionParams);
-          char *path = params && params->fname
-                           ? realpath(params->fname, nullptr)
-                           : nullptr;
-          moduleLoadPaths.emplace_back(path ? path : "");
-          free(path);
-        } else if (!moduleLoadPaths.empty()) {
-          moduleLoadPaths.pop_back();
-        }
-        return;
-      }
-      uint32_t correlationId = cbdata->correlationId;
 
-      // PC sampling windows are aligned to kernel-launch boundaries:
-      // start on a launch ENTER, stop on a launch EXIT. The decision to
-      // open a window is still time + probability gated; the launch CBIDs
-      // just determine when the boundaries fire.
-      const bool isKernelLaunchCb =
-          domain == CUPTI_CB_DOMAIN_DRIVER_API && proton::isLaunch(cbid);
-      // Blocking-class calls (cuda_blocking_call probe) never take the launch
-      // correlation / rate-limiter path below.
-      // A blocking-class callback while blocking calls are off does nothing
-      // more than the gate's.
-      const bool blockingCb = isBlockingCb(domain, cbid);
-      const bool isBlocking = blockingCb && profiler.blockingCallsOn();
-      // Other driver calls are subscribed for the gate only (and drains).
-      const bool gateOnlyCb =
-          (domain == CUPTI_CB_DOMAIN_DRIVER_API && !isKernelLaunchCb &&
-           !isBlocking) ||
-          (blockingCb && !isBlocking);
-
-      // ENTER: open a sampling window on launch boundary if interval+prob hits.
-      if (cbdata->callbackSite == CUPTI_API_ENTER) {
-        if (gateOnlyCb)
+        // The rest is for PC sampling (only if enabled)
+        if (!profiler.pcSamplingEnabled) {
           return;
-        // Blocking calls keep their own nesting state so they don't overwrite
-        // the launch correlation ID that NVTX events read.
-        if (isBlocking)
-          blockingEnter(domain, correlationId);
-        else if (domain == CUPTI_CB_DOMAIN_RUNTIME_API)
-          runtimeEnterCorrelationId = correlationId;
+        }
 
+        switch (cbid) {
+        case CUPTI_CBID_RESOURCE_MODULE_LOADED: {
+          const CUpti_ModuleResourceData *modData =
+              static_cast<const CUpti_ModuleResourceData *>(
+                  resData->resourceDescriptor);
+          if (modData && modData->pCubin && modData->cubinSize > 0) {
+            PLOG_DEBUG(kLogComponent, "Module loaded: cubin=%p size=%zu",
+                       modData->pCubin, modData->cubinSize);
+            profiler.pcSampling.loadModule(
+                modData->pCubin, modData->cubinSize,
+                moduleLoadPaths.empty() ? "" : moduleLoadPaths.back());
+          }
+          break;
+        }
+        case CUPTI_CBID_RESOURCE_MODULE_UNLOAD_STARTING: {
+          const CUpti_ModuleResourceData *modData =
+              static_cast<const CUpti_ModuleResourceData *>(
+                  resData->resourceDescriptor);
+          if (modData && modData->pCubin && modData->cubinSize > 0) {
+            PLOG_DEBUG(kLogComponent, "Module unloading: cubin=%p size=%zu",
+                       modData->pCubin, modData->cubinSize);
+            profiler.pcSampling.unloadModule(modData->pCubin,
+                                             modData->cubinSize);
+          }
+          break;
+        }
+        case CUPTI_CBID_RESOURCE_CONTEXT_CREATED: {
+          CUcontext ctx = resData->context;
+          PLOG_DEBUG(kLogComponent, "Context created: %p", ctx);
+          // Under agent control a context is set up for PC sampling only once
+          // its device is granted (PCSampling::prepare), as on a GB10 the first
+          // process to enable it owns the GPU's sampler.
+          if (profiler.pcSampling.envSampling && !agentCtlConfig().active) {
+            // Inside the driver, with the new context not yet in use.
+            parcagpu::gate::Bypass bypass;
+            profiler.pcSampling.initialize(ctx, 0, 0);
+          }
+          break;
+        }
+        case CUPTI_CBID_RESOURCE_CONTEXT_DESTROY_STARTING: {
+          CUcontext ctx = resData->context;
+          PLOG_DEBUG(kLogComponent, "Context destroying: %p", ctx);
+          // Inside the driver, with the context no longer in use.
+          parcagpu::gate::Bypass bypass;
+          profiler.pcSampling.finalize(ctx);
+          break;
+        }
+        default:
+          break;
+        }
+      } else {
+        // Handle both Runtime and Driver API callbacks
+        const CUpti_CallbackData *cbdata =
+            static_cast<const CUpti_CallbackData *>(cbdata_void);
+        if (domain == CUPTI_CB_DOMAIN_DRIVER_API &&
+            cbid == CUPTI_DRIVER_TRACE_CBID_cuModuleLoad) {
+          if (cbdata->callbackSite == CUPTI_API_ENTER) {
+            const auto *params = static_cast<const cuModuleLoad_params *>(
+                cbdata->functionParams);
+            char *path = params && params->fname
+                             ? realpath(params->fname, nullptr)
+                             : nullptr;
+            moduleLoadPaths.emplace_back(path ? path : "");
+            free(path);
+          } else if (!moduleLoadPaths.empty()) {
+            moduleLoadPaths.pop_back();
+          }
+          return;
+        }
+        uint32_t correlationId = cbdata->correlationId;
+
+        // PC sampling windows are aligned to kernel-launch boundaries:
+        // start on a launch ENTER, stop on a launch EXIT. The decision to
+        // open a window is still time + probability gated; the launch CBIDs
+        // just determine when the boundaries fire.
+        const bool isKernelLaunchCb =
+            domain == CUPTI_CB_DOMAIN_DRIVER_API && proton::isLaunch(cbid);
+        // Blocking-class calls (cuda_blocking_call probe) never take the launch
+        // correlation / rate-limiter path below.
+        // A blocking-class callback while blocking calls are off does nothing
+        // more than the gate's.
+        const bool blockingCb = isBlockingCb(domain, cbid);
+        const bool isBlocking = blockingCb && profiler.blockingCallsOn();
+        // Other driver calls are subscribed for the gate only (and drains).
+        const bool gateOnlyCb = (domain == CUPTI_CB_DOMAIN_DRIVER_API &&
+                                 !isKernelLaunchCb && !isBlocking) ||
+                                (blockingCb && !isBlocking);
+
+        // ENTER: open a sampling window on launch boundary if interval+prob
+        // hits.
+        if (cbdata->callbackSite == CUPTI_API_ENTER) {
+          if (gateOnlyCb)
+            return;
+          // Blocking calls keep their own nesting state so they don't overwrite
+          // the launch correlation ID that NVTX events read.
+          if (isBlocking)
+            blockingEnter(domain, correlationId);
+          else if (domain == CUPTI_CB_DOMAIN_RUNTIME_API)
+            runtimeEnterCorrelationId = correlationId;
+
+          if (profiler.pcSamplingEnabled) {
+            // Sample if the agent's configuration grants this context's
+            // device, or with no agent configuration if the environment asks.
+            const AgentConfig cfg = agentCtlConfig();
+            if (isKernelLaunchCb &&
+                (cfg.active || profiler.pcSampling.envSampling) &&
+                g_streamCaptures.load(std::memory_order_relaxed) == 0) {
+              auto &st = g_pcSamplingState;
+              uint64_t now = nowNs();
+
+              if ((now - st.lastCheckNs >= kPCSamplingIntervalNs) &&
+                  agentCtlAllows(cbdata->context,
+                                 profiler.pcSampling.envSampling)) {
+                st.lastCheckNs = now;
+                PCTransition transition;
+                if (!PCTransition::captureFree())
+                  return;
+                // First set the context up, bring it to the agent's factor and
+                // hardware buffer size, or re-arm it after a failure (skipped
+                // while it samples). The context is current here.
+                profiler.pcSampling.prepare(cbdata->context,
+                                            cfg.active ? cfg.factor : 0,
+                                            cfg.active ? cfg.hwBufferMB : 0,
+                                            agentCtlGeneration(), cfg.active);
+                // Under the agent, its window and gap set the duty cycle (per
+                // context, in start()); else the dice roll, steered by the
+                // rate controller.
+                bool open = cfg.active ||
+                            threadRandom(st) < g_pcController.probability.load(
+                                                   std::memory_order_relaxed);
+                // start() is false if this context is already sampling or
+                // can't sample.
+                if (open)
+                  profiler.pcSampling.start(
+                      cbdata->context,
+                      cfg.active ? cfg.gapMs * 1'000'000ULL : 0,
+                      pcWindowNs(cfg));
+              }
+            }
+
+            profiler.pcSampling.emitMetadata();
+          }
+          device_info::emit();
+          kernel_stats::logStateChange();
+          log::poll();
+          return;
+        }
+
+        // Process on EXIT to avoid adding latency to GPU launch
+        if (cbdata->callbackSite != CUPTI_API_EXIT) {
+          return;
+        }
+
+        // Take the blocking-call end time before the PC-sampling drain below.
+        const uint64_t blockingEndNs =
+            isBlocking && blockingTimed() ? nowNs() : 0;
+
+        // EXIT: while this callback's context has a window open, drain
+        // CUPTI's host staging buffer on every CUDA API EXIT — not just launch
+        // EXITs. Empty drains are cheap (single API call returning 0 PCs) and
+        // missed drains lose samples (CUPTI_ERROR_OUT_OF_MEMORY when staging
+        // fills). Window close is still kernel-launch aligned: only check
+        // elapsed-time on a launch EXIT, so the window starts and ends at
+        // kernel boundaries. Any thread does this, not just the one that
+        // opened the window; while the gate holds the others back, one
+        // waiting for an overdue window closes it (closeOverdueWindow).
         if (profiler.pcSamplingEnabled) {
-          // Sample if the agent's configuration grants this context's
-          // device, or with no agent configuration if the environment asks.
-          const AgentConfig cfg = agentCtlConfig();
-          if (isKernelLaunchCb &&
-              (cfg.active || profiler.pcSampling.envSampling) &&
-              g_streamCaptures.load(std::memory_order_relaxed) == 0) {
-            auto &st = g_pcSamplingState;
-            uint64_t now = nowNs();
-
-            if ((now - st.lastCheckNs >= kPCSamplingIntervalNs) &&
-                agentCtlAllows(cbdata->context,
-                               profiler.pcSampling.envSampling)) {
-              st.lastCheckNs = now;
-              PCTransition transition;
-              if (!PCTransition::captureFree())
-                return;
-              // First set the context up, bring it to the agent's factor and
-              // hardware buffer size, or re-arm it after a failure (skipped while it samples). The
-              // context is current here.
-              profiler.pcSampling.prepare(
-                  cbdata->context, cfg.active ? cfg.factor : 0,
-                  cfg.active ? cfg.hwBufferMB : 0, agentCtlGeneration(),
-                  cfg.active);
-              // Under the agent, its window and gap set the duty cycle (per
-              // context, in start()); else the dice roll, steered by the
-              // rate controller.
-              bool open = cfg.active ||
-                          threadRandom(st) < g_pcController.probability.load(
-                                                 std::memory_order_relaxed);
-              // start() is false if this context is already sampling or
-              // can't sample.
-              if (open)
-                profiler.pcSampling.start(cbdata->context,
-                                          cfg.active ? cfg.gapMs * 1'000'000ULL
-                                                     : 0,
-                                          pcWindowNs(cfg));
+          CUcontext ctx = cbdata->context;
+          if (ctx && profiler.pcSampling.isSampling(ctx)) {
+            const AgentConfig cfg = agentCtlConfig();
+            if (isKernelLaunchCb &&
+                profiler.pcSampling.windowDue(ctx, pcWindowNs(cfg))) {
+              if (profiler.pcSampling.stop(ctx) && !cfg.active)
+                controllerMaybeUpdate();
+            } else {
+              profiler.pcSampling.collectData(ctx);
             }
           }
 
-          profiler.pcSampling.emitMetadata();
+          if (!gateOnlyCb)
+            profiler.pcSampling.emitMetadata();
         }
+        if (gateOnlyCb)
+          return;
         device_info::emit();
         kernel_stats::logStateChange();
         log::poll();
-        return;
-      }
 
-      // Process on EXIT to avoid adding latency to GPU launch
-      if (cbdata->callbackSite != CUPTI_API_EXIT) {
-        return;
-      }
+        if (isBlocking) {
+          blockingExit(domain, cbid, correlationId, cbdata->context,
+                       blockingEndNs);
+          return;
+        }
 
-      // Take the blocking-call end time before the PC-sampling drain below.
-      const uint64_t blockingEndNs =
-          isBlocking && blockingTimed() ? nowNs() : 0;
+        // Skip correlation/rate-limiter work when no profiler is attached.
+        if (!PARCAGPU_CUDA_CORRELATION_ENABLED())
+          return;
 
-      // EXIT: while this callback's context has a window open, drain
-      // CUPTI's host staging buffer on every CUDA API EXIT — not just launch
-      // EXITs. Empty drains are cheap (single API call returning 0 PCs) and
-      // missed drains lose samples (CUPTI_ERROR_OUT_OF_MEMORY when staging
-      // fills). Window close is still kernel-launch aligned: only check
-      // elapsed-time on a launch EXIT, so the window starts and ends at
-      // kernel boundaries. Any thread does this, not just the one that
-      // opened the window; while the gate holds the others back, one
-      // waiting for an overdue window closes it (closeOverdueWindow).
-      if (profiler.pcSamplingEnabled) {
-        CUcontext ctx = cbdata->context;
-        if (ctx && profiler.pcSampling.isSampling(ctx)) {
-          const AgentConfig cfg = agentCtlConfig();
-          if (isKernelLaunchCb &&
-              profiler.pcSampling.windowDue(ctx, pcWindowNs(cfg))) {
-            if (profiler.pcSampling.stop(ctx) && !cfg.active)
-              controllerMaybeUpdate();
-          } else {
-            profiler.pcSampling.collectData(ctx);
+        const char *name = callbackName(domain, cbid, cbdata);
+        int signedCbid;
+
+        if (domain == CUPTI_CB_DOMAIN_DRIVER_API) {
+          // Skip if this driver call is under a runtime call (same correlation
+          // ID)
+          if (correlationId == runtimeEnterCorrelationId) {
+            PLOG_TRACE(kLogComponent,
+                       "Skipping driver EXIT correlationId=%u - "
+                       "runtime will handle",
+                       correlationId);
+            return;
+          }
+          // Pure driver call (no runtime wrapper) - use negative cbid
+          signedCbid = -(int)cbid;
+          PLOG_TRACE(kLogComponent,
+                     "Driver API callback: cbid=%d, "
+                     "correlationId=%u, func=%s",
+                     cbid, correlationId, name);
+        } else if (domain == CUPTI_CB_DOMAIN_RUNTIME_API) {
+          signedCbid = (int)cbid;
+          runtimeEnterCorrelationId = 0; // Clear after use
+          PLOG_TRACE(kLogComponent,
+                     "Runtime API callback: cbid=%d, "
+                     "correlationId=%u, func=%s",
+                     cbid, correlationId, name);
+        } else {
+          return;
+        }
+
+        // Check if this is a graph launch (rate-limited via a separate bucket).
+        bool isGraphLaunch = false;
+        if (signedCbid < 0) {
+          // Driver API: cuGraphLaunch = 514, cuGraphLaunch_ptsz = 515
+          int driverCbid = -signedCbid;
+          isGraphLaunch =
+              (driverCbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch ||
+               driverCbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz);
+        } else {
+          // Runtime API: cudaGraphLaunch = 311, cudaGraphLaunch_ptsz = 312
+          isGraphLaunch =
+              (signedCbid == CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_v10000 ||
+               signedCbid ==
+                   CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_ptsz_v10000);
+        }
+
+        // Rate limit via per-class buckets (eager vs graph). Skip when this
+        // launch's context is PC sampling, whichever thread opened the window:
+        // every kernel needs its correlation callback to match PC samples to
+        // CPU stacks on the agent side.
+        if (!profiler.pcSampling.isSampling(cbdata->context)) {
+          applyRateLimits();
+          TokenBucket &limiter =
+              isGraphLaunch ? graphCallbackLimiter : callbackLimiter;
+          if (!limiter.tryAcquire()) {
+            PLOG_TRACE(kLogComponent,
+                       "Rate limited: skipping probe for "
+                       "correlationId=%u (graph=%d)",
+                       correlationId, isGraphLaunch);
+            return;
           }
         }
 
-        if (!gateOnlyCb)
-          profiler.pcSampling.emitMetadata();
-      }
-      if (gateOnlyCb)
-        return;
-      device_info::emit();
-      kernel_stats::logStateChange();
-      log::poll();
+        profiler.outstandingEvents++;
+        // Emit USDT probe with signed cbid (negative for driver, positive for
+        // runtime)
+        PARCAGPU_CUDA_CORRELATION(correlationId, signedCbid, name);
 
-      if (isBlocking) {
-        blockingExit(domain, cbid, correlationId, cbdata->context, blockingEndNs);
-        return;
-      }
-
-      // Skip correlation/rate-limiter work when no profiler is attached.
-      if (!PARCAGPU_CUDA_CORRELATION_ENABLED())
-        return;
-
-      const char *name = callbackName(domain, cbid, cbdata);
-      int signedCbid;
-
-      if (domain == CUPTI_CB_DOMAIN_DRIVER_API) {
-        // Skip if this driver call is under a runtime call (same correlation
-        // ID)
-        if (correlationId == runtimeEnterCorrelationId) {
-          PLOG_TRACE(kLogComponent,
-                     "Skipping driver EXIT correlationId=%u - "
-                     "runtime will handle",
+        // Insert into correlation filter so we can match kernel activities
+        // later
+        if (isGraphLaunch) {
+          g_graphCorrelationMap.insert(correlationId);
+          PLOG_TRACE(kLogComponent, "Inserted correlationId=%u into graph map",
                      correlationId);
-          return;
-        }
-        // Pure driver call (no runtime wrapper) - use negative cbid
-        signedCbid = -(int)cbid;
-        PLOG_TRACE(kLogComponent,
-                   "Driver API callback: cbid=%d, "
-                   "correlationId=%u, func=%s",
-                   cbid, correlationId, name);
-      } else if (domain == CUPTI_CB_DOMAIN_RUNTIME_API) {
-        signedCbid = (int)cbid;
-        runtimeEnterCorrelationId = 0; // Clear after use
-        PLOG_TRACE(kLogComponent,
-                   "Runtime API callback: cbid=%d, "
-                   "correlationId=%u, func=%s",
-                   cbid, correlationId, name);
-      } else {
-        return;
-      }
-
-      // Check if this is a graph launch (rate-limited via a separate bucket).
-      bool isGraphLaunch = false;
-      if (signedCbid < 0) {
-        // Driver API: cuGraphLaunch = 514, cuGraphLaunch_ptsz = 515
-        int driverCbid = -signedCbid;
-        isGraphLaunch =
-            (driverCbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch ||
-             driverCbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz);
-      } else {
-        // Runtime API: cudaGraphLaunch = 311, cudaGraphLaunch_ptsz = 312
-        isGraphLaunch =
-            (signedCbid == CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_v10000 ||
-             signedCbid ==
-                 CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_ptsz_v10000);
-      }
-
-      // Rate limit via per-class buckets (eager vs graph). Skip when this
-      // launch's context is PC sampling, whichever thread opened the window:
-      // every kernel needs its correlation callback to match PC samples to
-      // CPU stacks on the agent side.
-      if (!profiler.pcSampling.isSampling(cbdata->context)) {
-        applyRateLimits();
-        TokenBucket &limiter =
-            isGraphLaunch ? graphCallbackLimiter : callbackLimiter;
-        if (!limiter.tryAcquire()) {
+        } else {
+          g_correlationFilter.insert(correlationId);
           PLOG_TRACE(kLogComponent,
-                     "Rate limited: skipping probe for "
-                     "correlationId=%u (graph=%d)",
-                     correlationId, isGraphLaunch);
-          return;
+                     "Inserted correlationId=%u into correlation filter",
+                     correlationId);
+        }
+
+        // Flush if too many events pile up
+        if (profiler.outstandingEvents > 3000) {
+          PLOG_TRACE(kLogComponent, "Flushing: outstandingEvents=%zu",
+                     profiler.outstandingEvents);
+          if (auto r = proton::cupti::activityFlushAll<false>(0);
+              r != CUPTI_SUCCESS) {
+            PLOG_DEBUG(kLogComponent, "activityFlushAll failed: %d", r);
+          }
+          profiler.outstandingEvents = 0;
         }
       }
-
-      profiler.outstandingEvents++;
-      // Emit USDT probe with signed cbid (negative for driver, positive for
-      // runtime)
-      PARCAGPU_CUDA_CORRELATION(correlationId, signedCbid, name);
-
-      // Insert into correlation filter so we can match kernel activities later
-      if (isGraphLaunch) {
-        g_graphCorrelationMap.insert(correlationId);
-        PLOG_TRACE(kLogComponent, "Inserted correlationId=%u into graph map",
-                   correlationId);
-      } else {
-        g_correlationFilter.insert(correlationId);
-        PLOG_TRACE(kLogComponent,
-                   "Inserted correlationId=%u into correlation filter",
-                   correlationId);
-      }
-
-      // Flush if too many events pile up
-      if (profiler.outstandingEvents > 3000) {
-        PLOG_TRACE(kLogComponent, "Flushing: outstandingEvents=%zu",
-                   profiler.outstandingEvents);
-        if (auto r = proton::cupti::activityFlushAll<false>(0);
-            r != CUPTI_SUCCESS) {
-          PLOG_DEBUG(kLogComponent, "activityFlushAll failed: %d", r);
-        }
-        profiler.outstandingEvents = 0;
-      }
-    }
     } catch (const std::exception &e) {
       PLOG_ERROR(0, kLogComponent, "callback (domain %d, cbid %u) caught: %s",
                  (int)domain, (unsigned)cbid, e.what());

@@ -108,9 +108,9 @@ private:
 struct Stats {
   uint64_t closes = 0;
   uint64_t timeouts = 0;
-  uint64_t waitNs = 0;    // total time spent closing
-  uint64_t maxWaitNs = 0; // longest close
-  uint64_t maxHeldNs = 0; // longest the gate stayed closed
+  uint64_t waitNs = 0;          // total time spent closing
+  uint64_t maxWaitNs = 0;       // longest close
+  uint64_t maxHeldNs = 0;       // longest the gate stayed closed
   uint64_t windowWaits = 0;     // calls that waited for a window
   uint64_t maxWindowWaitNs = 0; // longest such wait
   uint64_t overdueCloses = 0;   // overdue windows closed by a waiting call

@@ -1,0 +1,5 @@
+# Stock LLVM style, no overrides. CI pins clang-format 18 (Ubuntu 24.04's
+# packaged version); other major versions can format a few constructs
+# differently, so use `make lint CLANG_FORMAT=clang-format-18` if your default
+# clang-format is a different version.
+BasedOnStyle: LLVM

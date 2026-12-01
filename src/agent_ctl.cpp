@@ -105,7 +105,6 @@ uint64_t pack(const parcagpu_ctl_config &c) {
          ((uint64_t)(c.features & kFeatureMask) << kFeatureShift);
 }
 
-
 uint64_t coarseNowNs() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
@@ -176,7 +175,7 @@ struct Update {
 
 // A change whose apply didn't complete, retried by every poll until it does
 // or a newer one replaces it.
-Update g_pending;                     // under g_applyMutex
+Update g_pending; // under g_applyMutex
 std::atomic<bool> g_hasPending{false};
 
 // Decodes a new generation. Rejects an invalid one, which then isn't acked,
@@ -254,13 +253,12 @@ void apply(const Update &u) {
   if (u.ack && u.gen < g_appliedGen)
     return; // another thread already applied a newer generation
   // A retry of the pending change: already committed.
-  const bool retry = g_hasPending.load(std::memory_order_relaxed) &&
-                     g_pending.ack == u.ack && g_pending.gen == u.gen &&
-                     g_pending.packed == u.packed &&
-                     g_pending.rates == u.rates &&
-                     g_pending.hwBuffer == u.hwBuffer &&
-                     g_pending.metadataRefresh == u.metadataRefresh &&
-                     g_pending.blockingThreshold == u.blockingThreshold;
+  const bool retry =
+      g_hasPending.load(std::memory_order_relaxed) && g_pending.ack == u.ack &&
+      g_pending.gen == u.gen && g_pending.packed == u.packed &&
+      g_pending.rates == u.rates && g_pending.hwBuffer == u.hwBuffer &&
+      g_pending.metadataRefresh == u.metadataRefresh &&
+      g_pending.blockingThreshold == u.blockingThreshold;
   t_applying = true;
   bool done = g_apply.load(std::memory_order_acquire)([&] {
     if (retry)
@@ -388,8 +386,7 @@ void agentCtlPoll() {
     }
     if (retry) // else another thread is at it
       apply(p);
-  }
-  else if (n == -E2BIG)
+  } else if (n == -E2BIG)
     PLOG_WARN(E2BIG, kLogComponent, "agent configuration too large, ignored");
   if (checkLease(&u))
     apply(u);

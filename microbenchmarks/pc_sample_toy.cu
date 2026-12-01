@@ -1,6 +1,6 @@
 // pc_sample_toy.cu — a simple GPU busy-loop for testing PC sampling
-// Compile: make microbenchmarks  (or: nvcc -g -lineinfo -arch=native -o pc_sample_toy pc_sample_toy.cu)
-// Run:     ./pc_sample_toy
+// Compile: make microbenchmarks  (or: nvcc -g -lineinfo -arch=native -o
+// pc_sample_toy pc_sample_toy.cu) Run:     ./pc_sample_toy
 
 #include <cuda_runtime.h>
 #include <stdio.h>

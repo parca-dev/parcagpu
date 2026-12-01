@@ -57,7 +57,7 @@ struct AgentConfig {
   uint32_t graphRateLimit = 0;
   uint32_t features = 0;   // PARCAGPU_FEATURE_*
   uint32_t hwBufferMB = 0; // PC sampling hardware buffer, MB; 0 = environment's
-  uint32_t metadataRefreshMs = 0; // 0 = the environment's
+  uint32_t metadataRefreshMs = 0;   // 0 = the environment's
   uint32_t blockingThresholdUs = 0; // 0 = the environment's
 };
 AgentConfig agentCtlConfig();

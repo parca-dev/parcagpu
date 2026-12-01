@@ -1,21 +1,24 @@
-#include <stdio.h>
-#include <string.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <unistd.h>
 #include <cuda.h>
 #include <cupti.h>
 #include <cupti_pcsampling.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 // Define callback function types if not already defined by CUPTI headers
 #ifndef CUpti_BufferRequestFunc
-typedef void (*CUpti_BufferRequestFunc)(uint8_t **buffer, size_t *size, size_t *maxNumRecords);
+typedef void (*CUpti_BufferRequestFunc)(uint8_t **buffer, size_t *size,
+                                        size_t *maxNumRecords);
 #endif
 
 #ifndef CUpti_BufferCompletedFunc
-typedef void (*CUpti_BufferCompletedFunc)(CUcontext ctx, uint32_t streamId, uint8_t *buffer, size_t size, size_t validSize);
+typedef void (*CUpti_BufferCompletedFunc)(CUcontext ctx, uint32_t streamId,
+                                          uint8_t *buffer, size_t size,
+                                          size_t validSize);
 #endif
 
 // Global storage for registered callbacks (exported for test access)
@@ -27,36 +30,36 @@ CUpti_BufferCompletedFunc __cupti_buffer_completed_callback = NULL;
 // Mock implementations of CUPTI APIs used by cupti-prof.c
 
 CUptiResult cuptiActivityFlushPeriod(uint32_t period) {
-    fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushPeriod(%u)\n", period);
-    return CUPTI_SUCCESS;
+  fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushPeriod(%u)\n", period);
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiGetResultString(CUptiResult result, const char **str) {
-    static const char *success = "CUPTI_SUCCESS";
-    static const char *error = "CUPTI_ERROR";
-    *str = (result == CUPTI_SUCCESS) ? success : error;
-    return CUPTI_SUCCESS;
+  static const char *success = "CUPTI_SUCCESS";
+  static const char *error = "CUPTI_ERROR";
+  *str = (result == CUPTI_SUCCESS) ? success : error;
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiSubscribe(CUpti_SubscriberHandle *subscriber,
-                           CUpti_CallbackFunc callback,
-                           void *userdata) {
-    fprintf(stderr, "[MOCK_CUPTI] cuptiSubscribe()\n");
-    // Another CUPTI client holding the subscriber slot, etc.
-    const char *fail = getenv("MOCK_CUPTI_SUBSCRIBE_RESULT");
-    if (fail && atoi(fail) != 0)
-      return (CUptiResult)atoi(fail);
-    __cupti_runtime_api_callback = callback;
-    __cupti_runtime_api_userdata = userdata;
-    *subscriber = (CUpti_SubscriberHandle)0x1234;
-    return CUPTI_SUCCESS;
+                           CUpti_CallbackFunc callback, void *userdata) {
+  fprintf(stderr, "[MOCK_CUPTI] cuptiSubscribe()\n");
+  // Another CUPTI client holding the subscriber slot, etc.
+  const char *fail = getenv("MOCK_CUPTI_SUBSCRIBE_RESULT");
+  if (fail && atoi(fail) != 0)
+    return (CUptiResult)atoi(fail);
+  __cupti_runtime_api_callback = callback;
+  __cupti_runtime_api_userdata = userdata;
+  *subscriber = (CUpti_SubscriberHandle)0x1234;
+  return CUPTI_SUCCESS;
 }
 
-// Subscribed (domain, cbid) pairs, so the harness can mirror real CUPTI dispatch.
+// Subscribed (domain, cbid) pairs, so the harness can mirror real CUPTI
+// dispatch.
 #define MOCK_MAX_ENABLED 512
 static struct {
-    CUpti_CallbackDomain domain;
-    CUpti_CallbackId cbid;
+  CUpti_CallbackDomain domain;
+  CUpti_CallbackId cbid;
 } __enabled_cbs[MOCK_MAX_ENABLED];
 static size_t __enabled_cb_count = 0;
 
@@ -66,78 +69,79 @@ static int __enabled_domains[CUPTI_CB_DOMAIN_SIZE];
 CUptiResult cuptiEnableDomain(uint32_t enable,
                               CUpti_SubscriberHandle subscriber,
                               CUpti_CallbackDomain domain) {
-    (void)subscriber;
-    fprintf(stderr, "[MOCK_CUPTI] cuptiEnableDomain(enable=%u, domain=%u)\n",
-            enable, domain);
-    if (domain >= CUPTI_CB_DOMAIN_SIZE)
-        return CUPTI_ERROR_INVALID_PARAMETER;
-    __enabled_domains[domain] = enable != 0;
-    return CUPTI_SUCCESS;
+  (void)subscriber;
+  fprintf(stderr, "[MOCK_CUPTI] cuptiEnableDomain(enable=%u, domain=%u)\n",
+          enable, domain);
+  if (domain >= CUPTI_CB_DOMAIN_SIZE)
+    return CUPTI_ERROR_INVALID_PARAMETER;
+  __enabled_domains[domain] = enable != 0;
+  return CUPTI_SUCCESS;
 }
 
 int __mock_cupti_is_callback_enabled(CUpti_CallbackDomain domain,
                                      CUpti_CallbackId cbid) {
-    if (domain < CUPTI_CB_DOMAIN_SIZE && __enabled_domains[domain])
-        return 1;
-    for (size_t i = 0; i < __enabled_cb_count; i++) {
-        if (__enabled_cbs[i].domain == domain && __enabled_cbs[i].cbid == cbid) {
-            return 1;
-        }
+  if (domain < CUPTI_CB_DOMAIN_SIZE && __enabled_domains[domain])
+    return 1;
+  for (size_t i = 0; i < __enabled_cb_count; i++) {
+    if (__enabled_cbs[i].domain == domain && __enabled_cbs[i].cbid == cbid) {
+      return 1;
     }
-    return 0;
+  }
+  return 0;
 }
 
 CUptiResult cuptiEnableCallback(uint32_t enable,
                                 CUpti_SubscriberHandle subscriber,
                                 CUpti_CallbackDomain domain,
                                 CUpti_CallbackId cbid) {
-    (void)subscriber;  // Mark as intentionally unused
-    fprintf(stderr, "[MOCK_CUPTI] cuptiEnableCallback(enable=%u, domain=%u, cbid=%u)\n",
-            enable, domain, cbid);
-    if (enable) {
-        if (!__mock_cupti_is_callback_enabled(domain, cbid) &&
-            __enabled_cb_count < MOCK_MAX_ENABLED) {
-            __enabled_cbs[__enabled_cb_count].domain = domain;
-            __enabled_cbs[__enabled_cb_count].cbid = cbid;
-            __enabled_cb_count++;
-        }
-    } else {
-        for (size_t i = 0; i < __enabled_cb_count; i++) {
-            if (__enabled_cbs[i].domain == domain &&
-                __enabled_cbs[i].cbid == cbid) {
-                __enabled_cbs[i] = __enabled_cbs[--__enabled_cb_count];
-                break;
-            }
-        }
+  (void)subscriber; // Mark as intentionally unused
+  fprintf(stderr,
+          "[MOCK_CUPTI] cuptiEnableCallback(enable=%u, domain=%u, cbid=%u)\n",
+          enable, domain, cbid);
+  if (enable) {
+    if (!__mock_cupti_is_callback_enabled(domain, cbid) &&
+        __enabled_cb_count < MOCK_MAX_ENABLED) {
+      __enabled_cbs[__enabled_cb_count].domain = domain;
+      __enabled_cbs[__enabled_cb_count].cbid = cbid;
+      __enabled_cb_count++;
     }
-    return CUPTI_SUCCESS;
+  } else {
+    for (size_t i = 0; i < __enabled_cb_count; i++) {
+      if (__enabled_cbs[i].domain == domain && __enabled_cbs[i].cbid == cbid) {
+        __enabled_cbs[i] = __enabled_cbs[--__enabled_cb_count];
+        break;
+      }
+    }
+  }
+  return CUPTI_SUCCESS;
 }
 
-CUptiResult cuptiActivityRegisterCallbacks(
-    CUpti_BufferRequestFunc funcBufferRequested,
-    CUpti_BufferCompletedFunc funcBufferCompleted) {
-    fprintf(stderr, "[MOCK_CUPTI] cuptiActivityRegisterCallbacks()\n");
-    __cupti_buffer_requested_callback = funcBufferRequested;
-    __cupti_buffer_completed_callback = funcBufferCompleted;
-    return CUPTI_SUCCESS;
+CUptiResult
+cuptiActivityRegisterCallbacks(CUpti_BufferRequestFunc funcBufferRequested,
+                               CUpti_BufferCompletedFunc funcBufferCompleted) {
+  fprintf(stderr, "[MOCK_CUPTI] cuptiActivityRegisterCallbacks()\n");
+  __cupti_buffer_requested_callback = funcBufferRequested;
+  __cupti_buffer_completed_callback = funcBufferCompleted;
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiActivityEnable(CUpti_ActivityKind kind) {
-    fprintf(stderr, "[MOCK_CUPTI] cuptiActivityEnable(kind=%u)\n", kind);
-    return CUPTI_SUCCESS;
+  fprintf(stderr, "[MOCK_CUPTI] cuptiActivityEnable(kind=%u)\n", kind);
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiActivityFlushAll(uint32_t flag) {
-    fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushAll(flag=%u)\n", flag);
-    // Don't actually call any callbacks during flush to avoid issues during cleanup
-    (void)flag;
-    return CUPTI_SUCCESS;
+  fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushAll(flag=%u)\n", flag);
+  // Don't actually call any callbacks during flush to avoid issues during
+  // cleanup
+  (void)flag;
+  return CUPTI_SUCCESS;
 }
 
 // Track iteration state per buffer
 typedef struct {
-    uint8_t *buffer;
-    size_t offset;
+  uint8_t *buffer;
+  size_t offset;
 } BufferIterState;
 
 static BufferIterState iter_state = {NULL, 0};
@@ -145,70 +149,70 @@ static BufferIterState iter_state = {NULL, 0};
 CUptiResult cuptiActivityGetNextRecord(uint8_t *buffer,
                                        size_t validBufferSizeBytes,
                                        CUpti_Activity **record) {
-    // Reset state if this is a new buffer
-    if (iter_state.buffer != buffer) {
-        iter_state.buffer = buffer;
-        iter_state.offset = 0;
-    }
+  // Reset state if this is a new buffer
+  if (iter_state.buffer != buffer) {
+    iter_state.buffer = buffer;
+    iter_state.offset = 0;
+  }
 
-    // Check if we've reached the end
-    if (iter_state.offset >= validBufferSizeBytes) {
-        iter_state.buffer = NULL;
-        iter_state.offset = 0;
-        return CUPTI_ERROR_MAX_LIMIT_REACHED;
-    }
+  // Check if we've reached the end
+  if (iter_state.offset >= validBufferSizeBytes) {
+    iter_state.buffer = NULL;
+    iter_state.offset = 0;
+    return CUPTI_ERROR_MAX_LIMIT_REACHED;
+  }
 
-    // Get the record at current offset
-    CUpti_Activity *activity = (CUpti_Activity *)(buffer + iter_state.offset);
+  // Get the record at current offset
+  CUpti_Activity *activity = (CUpti_Activity *)(buffer + iter_state.offset);
 
-    // Determine record size based on kind
-    size_t recordSize = 0;
-    switch (activity->kind) {
-        case CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL:
-        case CUPTI_ACTIVITY_KIND_KERNEL:
-            // Use CUpti_ActivityKernel5 which includes graphId and graphNodeId
-            recordSize = sizeof(CUpti_ActivityKernel5);
-            break;
-        case CUPTI_ACTIVITY_KIND_GRAPH_TRACE:
-            recordSize = sizeof(CUpti_ActivityGraphTrace);
-            break;
-        default:
-            // Unknown kind, can't continue
-            iter_state.buffer = NULL;
-            iter_state.offset = 0;
-            return CUPTI_ERROR_INVALID_KIND;
-    }
+  // Determine record size based on kind
+  size_t recordSize = 0;
+  switch (activity->kind) {
+  case CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL:
+  case CUPTI_ACTIVITY_KIND_KERNEL:
+    // Use CUpti_ActivityKernel5 which includes graphId and graphNodeId
+    recordSize = sizeof(CUpti_ActivityKernel5);
+    break;
+  case CUPTI_ACTIVITY_KIND_GRAPH_TRACE:
+    recordSize = sizeof(CUpti_ActivityGraphTrace);
+    break;
+  default:
+    // Unknown kind, can't continue
+    iter_state.buffer = NULL;
+    iter_state.offset = 0;
+    return CUPTI_ERROR_INVALID_KIND;
+  }
 
-    // Advance offset for next call
-    iter_state.offset += recordSize;
+  // Advance offset for next call
+  iter_state.offset += recordSize;
 
-    *record = activity;
-    return CUPTI_SUCCESS;
+  *record = activity;
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiActivityGetNumDroppedRecords(CUcontext context,
                                               uint32_t streamId,
                                               size_t *dropped) {
-    (void)context;  // Mark as intentionally unused
-    (void)streamId;
-    *dropped = 0;
-    return CUPTI_SUCCESS;
+  (void)context; // Mark as intentionally unused
+  (void)streamId;
+  *dropped = 0;
+  return CUPTI_SUCCESS;
 }
 
 static void __pc_state_getid(void);
 
 CUptiResult cuptiGetContextId(CUcontext context, uint32_t *contextId) {
-    __pc_state_getid();
-    // Mock contexts are small integers (1 + GPU index, see test_cupti_prof),
-    // so the context pointer doubles as its ID. NULL keeps the old fixed ID.
-    *contextId = context ? (uint32_t)(uintptr_t)context : 1;
-    return CUPTI_SUCCESS;
+  __pc_state_getid();
+  // Mock contexts are small integers (1 + GPU index, see test_cupti_prof),
+  // so the context pointer doubles as its ID. NULL keeps the old fixed ID.
+  *contextId = context ? (uint32_t)(uintptr_t)context : 1;
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiUnsubscribe(CUpti_SubscriberHandle subscriber) {
-    (void)subscriber;  // Mark as intentionally unused
-    fprintf(stderr, "[MOCK_CUPTI] cuptiUnsubscribe()\n");
-    return CUPTI_SUCCESS;
+  (void)subscriber; // Mark as intentionally unused
+  fprintf(stderr, "[MOCK_CUPTI] cuptiUnsubscribe()\n");
+  return CUPTI_SUCCESS;
 }
 
 // =========================================================================
@@ -223,47 +227,47 @@ static uint64_t __cubin_crc = 0;
 
 // CRC function shared between cuptiGetCubinCrc and internal use.
 static uint64_t __compute_crc(const void *data, size_t size) {
-    const uint8_t *bytes = (const uint8_t *)data;
-    uint64_t crc = 0xDEADBEEFULL;
-    for (size_t i = 0; i < size; i++)
-        crc = crc * 31 + bytes[i];
-    return crc;
+  const uint8_t *bytes = (const uint8_t *)data;
+  uint64_t crc = 0xDEADBEEFULL;
+  for (size_t i = 0; i < size; i++)
+    crc = crc * 31 + bytes[i];
+  return crc;
 }
 
 static void __load_cubin(void) {
-    if (__cubin_data)
-        return;
-    const char *path = getenv("MOCK_CUBIN_PATH");
-    if (!path) {
-        fprintf(stderr, "[MOCK_CUPTI] MOCK_CUBIN_PATH not set, no cubin loaded\n");
-        return;
-    }
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        fprintf(stderr, "[MOCK_CUPTI] Failed to open cubin: %s\n", path);
-        return;
-    }
-    fseek(f, 0, SEEK_END);
-    __cubin_size = (size_t)ftell(f);
-    fseek(f, 0, SEEK_SET);
-    __cubin_data = (char *)malloc(__cubin_size);
-    if (fread(__cubin_data, 1, __cubin_size, f) != __cubin_size) {
-        fprintf(stderr, "[MOCK_CUPTI] Short read on cubin: %s\n", path);
-        free(__cubin_data);
-        __cubin_data = NULL;
-        __cubin_size = 0;
-        fclose(f);
-        return;
-    }
+  if (__cubin_data)
+    return;
+  const char *path = getenv("MOCK_CUBIN_PATH");
+  if (!path) {
+    fprintf(stderr, "[MOCK_CUPTI] MOCK_CUBIN_PATH not set, no cubin loaded\n");
+    return;
+  }
+  FILE *f = fopen(path, "rb");
+  if (!f) {
+    fprintf(stderr, "[MOCK_CUPTI] Failed to open cubin: %s\n", path);
+    return;
+  }
+  fseek(f, 0, SEEK_END);
+  __cubin_size = (size_t)ftell(f);
+  fseek(f, 0, SEEK_SET);
+  __cubin_data = (char *)malloc(__cubin_size);
+  if (fread(__cubin_data, 1, __cubin_size, f) != __cubin_size) {
+    fprintf(stderr, "[MOCK_CUPTI] Short read on cubin: %s\n", path);
+    free(__cubin_data);
+    __cubin_data = NULL;
+    __cubin_size = 0;
     fclose(f);
-    __cubin_crc = __compute_crc(__cubin_data, __cubin_size);
-    fprintf(stderr, "[MOCK_CUPTI] Loaded cubin: %s (%zu bytes, crc=0x%lx)\n",
-            path, __cubin_size, __cubin_crc);
+    return;
+  }
+  fclose(f);
+  __cubin_crc = __compute_crc(__cubin_data, __cubin_size);
+  fprintf(stderr, "[MOCK_CUPTI] Loaded cubin: %s (%zu bytes, crc=0x%lx)\n",
+          path, __cubin_size, __cubin_crc);
 }
 
 CUptiResult cuptiGetVersion(uint32_t *version) {
-    *version = 24;
-    return CUPTI_SUCCESS;
+  *version = 24;
+  return CUPTI_SUCCESS;
 }
 
 // Per-context PC sampling state, like real CUPTI: start/stop take a context,
@@ -297,167 +301,171 @@ static uint32_t *__pc_state_file;
 static void __pc_state_enabled(CUcontext ctx, uint32_t on);
 
 static void __pc_state_getid(void) {
-    if (__pc_state_file)
-        __atomic_fetch_add(&__pc_state_file[2 * (MOCK_MAX_CTX + 1) + 2], 1,
-                           __ATOMIC_RELEASE);
+  if (__pc_state_file)
+    __atomic_fetch_add(&__pc_state_file[2 * (MOCK_MAX_CTX + 1) + 2], 1,
+                       __ATOMIC_RELEASE);
 }
 
 static void __pc_state_bad(int stop) {
-    if (__pc_state_file)
-        __atomic_fetch_add(&__pc_state_file[2 * (MOCK_MAX_CTX + 1) + stop], 1,
-                           __ATOMIC_RELEASE);
+  if (__pc_state_file)
+    __atomic_fetch_add(&__pc_state_file[2 * (MOCK_MAX_CTX + 1) + stop], 1,
+                       __ATOMIC_RELEASE);
 }
 
 static void __pc_state_set(int i, int started) {
-    if (!__pc_state_file)
-        return;
-    __atomic_store_n(&__pc_state_file[2 * i], (uint32_t)started, __ATOMIC_RELEASE);
-    if (started)
-        __atomic_fetch_add(&__pc_state_file[2 * i + 1], 1, __ATOMIC_RELEASE);
+  if (!__pc_state_file)
+    return;
+  __atomic_store_n(&__pc_state_file[2 * i], (uint32_t)started,
+                   __ATOMIC_RELEASE);
+  if (started)
+    __atomic_fetch_add(&__pc_state_file[2 * i + 1], 1, __ATOMIC_RELEASE);
 }
 
 static int __mock_ctx_index(CUcontext ctx) {
-    uintptr_t id = ctx ? (uintptr_t)ctx : 1;
-    return id <= MOCK_MAX_CTX ? (int)id : 0;
+  uintptr_t id = ctx ? (uintptr_t)ctx : 1;
+  return id <= MOCK_MAX_CTX ? (int)id : 0;
 }
 
 __attribute__((constructor)) static void __mock_pc_init(void) {
-    const char *e = getenv("MOCK_PC_UNKNOWN_CTX");
-    if (e)
-        __pc_unknown_ctx = atoi(e);
-    const char *f = getenv("MOCK_PC_STATE_FILE");
-    if (f) {
-        size_t size = MOCK_PC_STATE_WORDS * sizeof(uint32_t);
-        int fd = open(f, O_RDWR | O_CREAT | O_TRUNC, 0644);
-        if (fd >= 0 && ftruncate(fd, (off_t)size) == 0) {
-            void *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-            if (m != MAP_FAILED)
-                __pc_state_file = (uint32_t *)m;
-        }
-        if (fd >= 0)
-            close(fd);
+  const char *e = getenv("MOCK_PC_UNKNOWN_CTX");
+  if (e)
+    __pc_unknown_ctx = atoi(e);
+  const char *f = getenv("MOCK_PC_STATE_FILE");
+  if (f) {
+    size_t size = MOCK_PC_STATE_WORDS * sizeof(uint32_t);
+    int fd = open(f, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0 && ftruncate(fd, (off_t)size) == 0) {
+      void *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+      if (m != MAP_FAILED)
+        __pc_state_file = (uint32_t *)m;
     }
+    if (fd >= 0)
+      close(fd);
+  }
 }
 
 static void __pc_state_enabled(CUcontext ctx, uint32_t on) {
-    if (__pc_state_file)
-        __atomic_store_n(&__pc_state_file[MOCK_PC_ENABLED_WORD + __mock_ctx_index(ctx)],
-                         on, __ATOMIC_RELEASE);
+  if (__pc_state_file)
+    __atomic_store_n(
+        &__pc_state_file[MOCK_PC_ENABLED_WORD + __mock_ctx_index(ctx)], on,
+        __ATOMIC_RELEASE);
 }
 
 static void __pc_state_hwbuf(CUcontext ctx, uint32_t mb) {
-    if (__pc_state_file)
-        __atomic_store_n(&__pc_state_file[MOCK_PC_HWBUF_WORD + __mock_ctx_index(ctx)],
-                         mb, __ATOMIC_RELEASE);
+  if (__pc_state_file)
+    __atomic_store_n(
+        &__pc_state_file[MOCK_PC_HWBUF_WORD + __mock_ctx_index(ctx)], mb,
+        __ATOMIC_RELEASE);
 }
 
 // Exported: test_cupti_prof ends in _exit(), which skips destructors, so the
 // harness calls this explicitly.
 void __mock_pc_report(void) {
-    fprintf(stderr,
-            "[MOCK_CUPTI] pc_sampling summary: starts=%d stops=%d "
-            "bad_starts=%d bad_stops=%d max_concurrent=%d still_started=%d "
-            "getdata_unknown=%d unknown_ctx_starts=%d\n",
-            __pc_starts, __pc_stops, __pc_bad_starts, __pc_bad_stops,
-            __pc_max_started, __pc_cur_started, __pc_getdata_unknown,
-            __pc_unknown_ctx_starts);
+  fprintf(stderr,
+          "[MOCK_CUPTI] pc_sampling summary: starts=%d stops=%d "
+          "bad_starts=%d bad_stops=%d max_concurrent=%d still_started=%d "
+          "getdata_unknown=%d unknown_ctx_starts=%d\n",
+          __pc_starts, __pc_stops, __pc_bad_starts, __pc_bad_stops,
+          __pc_max_started, __pc_cur_started, __pc_getdata_unknown,
+          __pc_unknown_ctx_starts);
 }
 
 CUptiResult cuptiPCSamplingEnable(CUpti_PCSamplingEnableParams *params) {
-    __pc_state_enabled(params->ctx, 1);
-    fprintf(stderr, "[MOCK_CUPTI] cuptiPCSamplingEnable()\n");
-    return CUPTI_SUCCESS;
+  __pc_state_enabled(params->ctx, 1);
+  fprintf(stderr, "[MOCK_CUPTI] cuptiPCSamplingEnable()\n");
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiPCSamplingDisable(CUpti_PCSamplingDisableParams *params) {
-    __pc_period[__mock_ctx_index(params->ctx)] = 0;
-    __pc_state_enabled(params->ctx, 0);
-    __pc_state_hwbuf(params->ctx, 0);
-    fprintf(stderr, "[MOCK_CUPTI] cuptiPCSamplingDisable()\n");
-    return CUPTI_SUCCESS;
+  __pc_period[__mock_ctx_index(params->ctx)] = 0;
+  __pc_state_enabled(params->ctx, 0);
+  __pc_state_hwbuf(params->ctx, 0);
+  fprintf(stderr, "[MOCK_CUPTI] cuptiPCSamplingDisable()\n");
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiPCSamplingStart(CUpti_PCSamplingStartParams *params) {
-    int i = __mock_ctx_index(params->ctx);
-    if (i == __pc_unknown_ctx)
-        __atomic_fetch_add(&__pc_unknown_ctx_starts, 1, __ATOMIC_RELAXED);
-    if (__atomic_exchange_n(&__pc_started[i], 1, __ATOMIC_ACQ_REL)) {
-        __atomic_fetch_add(&__pc_bad_starts, 1, __ATOMIC_RELAXED);
-        __pc_state_bad(0);
-        return CUPTI_ERROR_INVALID_OPERATION;
-    }
-    __atomic_fetch_add(&__pc_starts, 1, __ATOMIC_RELAXED);
-    __pc_state_set(i, 1);
-    int cur = __atomic_add_fetch(&__pc_cur_started, 1, __ATOMIC_ACQ_REL);
-    int max = __atomic_load_n(&__pc_max_started, __ATOMIC_RELAXED);
-    while (cur > max &&
-           !__atomic_compare_exchange_n(&__pc_max_started, &max, cur, 0,
-                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-        ;
-    return CUPTI_SUCCESS;
+  int i = __mock_ctx_index(params->ctx);
+  if (i == __pc_unknown_ctx)
+    __atomic_fetch_add(&__pc_unknown_ctx_starts, 1, __ATOMIC_RELAXED);
+  if (__atomic_exchange_n(&__pc_started[i], 1, __ATOMIC_ACQ_REL)) {
+    __atomic_fetch_add(&__pc_bad_starts, 1, __ATOMIC_RELAXED);
+    __pc_state_bad(0);
+    return CUPTI_ERROR_INVALID_OPERATION;
+  }
+  __atomic_fetch_add(&__pc_starts, 1, __ATOMIC_RELAXED);
+  __pc_state_set(i, 1);
+  int cur = __atomic_add_fetch(&__pc_cur_started, 1, __ATOMIC_ACQ_REL);
+  int max = __atomic_load_n(&__pc_max_started, __ATOMIC_RELAXED);
+  while (cur > max &&
+         !__atomic_compare_exchange_n(&__pc_max_started, &max, cur, 0,
+                                      __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+    ;
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiPCSamplingStop(CUpti_PCSamplingStopParams *params) {
-    int i = __mock_ctx_index(params->ctx);
-    if (!__atomic_exchange_n(&__pc_started[i], 0, __ATOMIC_ACQ_REL)) {
-        __atomic_fetch_add(&__pc_bad_stops, 1, __ATOMIC_RELAXED);
-        __pc_state_bad(1);
-        return CUPTI_ERROR_INVALID_OPERATION;
-    }
-    __atomic_fetch_add(&__pc_stops, 1, __ATOMIC_RELAXED);
-    __pc_state_set(i, 0);
-    __atomic_sub_fetch(&__pc_cur_started, 1, __ATOMIC_ACQ_REL);
-    return CUPTI_SUCCESS;
+  int i = __mock_ctx_index(params->ctx);
+  if (!__atomic_exchange_n(&__pc_started[i], 0, __ATOMIC_ACQ_REL)) {
+    __atomic_fetch_add(&__pc_bad_stops, 1, __ATOMIC_RELAXED);
+    __pc_state_bad(1);
+    return CUPTI_ERROR_INVALID_OPERATION;
+  }
+  __atomic_fetch_add(&__pc_stops, 1, __ATOMIC_RELAXED);
+  __pc_state_set(i, 0);
+  __atomic_sub_fetch(&__pc_cur_started, 1, __ATOMIC_ACQ_REL);
+  return CUPTI_SUCCESS;
 }
 
 // Sampling period the mock reports, like a GB10's CUPTI default (2^10
 // cycles). MOCK_PC_PERIOD overrides; 0 makes the getter fail.
 CUptiResult cuptiPCSamplingGetConfigurationAttribute(
     CUpti_PCSamplingConfigurationInfoParams *params) {
-    const char *e = getenv("MOCK_PC_PERIOD");
-    uint32_t period = e ? (uint32_t)atoi(e) : 10;
-    uint32_t set = __pc_period[__mock_ctx_index(params->ctx)];
-    if (set && period)
-        period = set;
-    for (size_t i = 0; i < params->numAttributes; i++) {
-        CUpti_PCSamplingConfigurationInfo *info =
-            &params->pPCSamplingConfigurationInfo[i];
-        if (info->attributeType !=
-            CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_PERIOD)
-            continue;
-        if (period == 0) {
-            info->attributeStatus = CUPTI_ERROR_NOT_SUPPORTED;
-            return CUPTI_ERROR_NOT_SUPPORTED;
-        }
-        info->attributeData.samplingPeriodData.samplingPeriod = period;
-        info->attributeStatus = CUPTI_SUCCESS;
+  const char *e = getenv("MOCK_PC_PERIOD");
+  uint32_t period = e ? (uint32_t)atoi(e) : 10;
+  uint32_t set = __pc_period[__mock_ctx_index(params->ctx)];
+  if (set && period)
+    period = set;
+  for (size_t i = 0; i < params->numAttributes; i++) {
+    CUpti_PCSamplingConfigurationInfo *info =
+        &params->pPCSamplingConfigurationInfo[i];
+    if (info->attributeType !=
+        CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_PERIOD)
+      continue;
+    if (period == 0) {
+      info->attributeStatus = CUPTI_ERROR_NOT_SUPPORTED;
+      return CUPTI_ERROR_NOT_SUPPORTED;
     }
-    return CUPTI_SUCCESS;
+    info->attributeData.samplingPeriodData.samplingPeriod = period;
+    info->attributeStatus = CUPTI_SUCCESS;
+  }
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiPCSamplingSetConfigurationAttribute(
     CUpti_PCSamplingConfigurationInfoParams *params) {
-    for (size_t i = 0; i < params->numAttributes; i++) {
-        CUpti_PCSamplingConfigurationInfo *info =
-            &params->pPCSamplingConfigurationInfo[i];
-        if (info->attributeType ==
-            CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_PERIOD)
-            __pc_period[__mock_ctx_index(params->ctx)] =
-                info->attributeData.samplingPeriodData.samplingPeriod;
-        else if (info->attributeType ==
-                 CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_HARDWARE_BUFFER_SIZE)
-            __pc_state_hwbuf(params->ctx,
-                             (uint32_t)(info->attributeData.hardwareBufferSizeData
-                                            .hardwareBufferSize >> 20));
-    }
-    fprintf(stderr, "[MOCK_CUPTI] cuptiPCSamplingSetConfigurationAttribute()\n");
-    return CUPTI_SUCCESS;
+  for (size_t i = 0; i < params->numAttributes; i++) {
+    CUpti_PCSamplingConfigurationInfo *info =
+        &params->pPCSamplingConfigurationInfo[i];
+    if (info->attributeType ==
+        CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_PERIOD)
+      __pc_period[__mock_ctx_index(params->ctx)] =
+          info->attributeData.samplingPeriodData.samplingPeriod;
+    else if (info->attributeType ==
+             CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_HARDWARE_BUFFER_SIZE)
+      __pc_state_hwbuf(params->ctx,
+                       (uint32_t)(info->attributeData.hardwareBufferSizeData
+                                      .hardwareBufferSize >>
+                                  20));
+  }
+  fprintf(stderr, "[MOCK_CUPTI] cuptiPCSamplingSetConfigurationAttribute()\n");
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiPCSamplingGetNumStallReasons(
     CUpti_PCSamplingGetNumStallReasonsParams *params) {
-    *params->numStallReasons = 3;
-    return CUPTI_SUCCESS;
+  *params->numStallReasons = 3;
+  return CUPTI_SUCCESS;
 }
 
 static const char *__mock_stall_names[] = {
@@ -466,16 +474,16 @@ static const char *__mock_stall_names[] = {
     "smsp__pcsamp_warps_issue_stalled_barrier",
 };
 
-CUptiResult cuptiPCSamplingGetStallReasons(
-    CUpti_PCSamplingGetStallReasonsParams *params) {
-    size_t n = params->numStallReasons < 3 ? params->numStallReasons : 3;
-    for (size_t i = 0; i < n; i++) {
-        strncpy(params->stallReasons[i], __mock_stall_names[i],
-                CUPTI_STALL_REASON_STRING_SIZE - 1);
-        params->stallReasons[i][CUPTI_STALL_REASON_STRING_SIZE - 1] = '\0';
-        params->stallReasonIndex[i] = (uint32_t)i;
-    }
-    return CUPTI_SUCCESS;
+CUptiResult
+cuptiPCSamplingGetStallReasons(CUpti_PCSamplingGetStallReasonsParams *params) {
+  size_t n = params->numStallReasons < 3 ? params->numStallReasons : 3;
+  for (size_t i = 0; i < n; i++) {
+    strncpy(params->stallReasons[i], __mock_stall_names[i],
+            CUPTI_STALL_REASON_STRING_SIZE - 1);
+    params->stallReasons[i][CUPTI_STALL_REASON_STRING_SIZE - 1] = '\0';
+    params->stallReasonIndex[i] = (uint32_t)i;
+  }
+  return CUPTI_SUCCESS;
 }
 
 // ---------------------------------------------------------------------------
@@ -484,45 +492,46 @@ CUptiResult cuptiPCSamplingGetStallReasons(
 // ---------------------------------------------------------------------------
 
 typedef struct {
-    const char *functionName;
-    uint32_t functionIndex;
-    uint64_t pcOffset;
-    // Expected source correlation for this offset:
-    uint32_t lineNumber;
-    const char *fileName;
-    const char *dirName;
+  const char *functionName;
+  uint32_t functionIndex;
+  uint64_t pcOffset;
+  // Expected source correlation for this offset:
+  uint32_t lineNumber;
+  const char *fileName;
+  const char *dirName;
 } MockPCSample;
 
 // Representative offsets covering all three kernels and distinct source lines.
 // Offsets and line numbers from: nvdisasm -g -c pc_sample_toy.sm_121.cubin
 static MockPCSample __mock_samples[] = {
     // shmem_bounce — shared-memory bouncing kernel
-    {"_Z12shmem_bouncePfiy", 0, 0x00b0, 54,
-     "pc_sample_toy.cu", "/home/tpr/src/parcagpu-proton/microbenchmarks"},  // STS [R2], R3
-    {"_Z12shmem_bouncePfiy", 0, 0x00d0, 55,
-     "pc_sample_toy.cu", "/home/tpr/src/parcagpu-proton/microbenchmarks"},  // BAR.SYNC
-    {"_Z12shmem_bouncePfiy", 0, 0x01f0, 58,
-     "pc_sample_toy.cu", "/home/tpr/src/parcagpu-proton/microbenchmarks"},  // LDS (inner loop)
-    {"_Z12shmem_bouncePfiy", 0, 0x0230, 58,
-     "pc_sample_toy.cu", "/home/tpr/src/parcagpu-proton/microbenchmarks"},  // FFMA (inner loop)
-    {"_Z12shmem_bouncePfiy", 0, 0x0250, 59,
-     "pc_sample_toy.cu", "/home/tpr/src/parcagpu-proton/microbenchmarks"},  // BAR.SYNC (inner loop)
+    {"_Z12shmem_bouncePfiy", 0, 0x00b0, 54, "pc_sample_toy.cu",
+     "/home/tpr/src/parcagpu-proton/microbenchmarks"}, // STS [R2], R3
+    {"_Z12shmem_bouncePfiy", 0, 0x00d0, 55, "pc_sample_toy.cu",
+     "/home/tpr/src/parcagpu-proton/microbenchmarks"}, // BAR.SYNC
+    {"_Z12shmem_bouncePfiy", 0, 0x01f0, 58, "pc_sample_toy.cu",
+     "/home/tpr/src/parcagpu-proton/microbenchmarks"}, // LDS (inner loop)
+    {"_Z12shmem_bouncePfiy", 0, 0x0230, 58, "pc_sample_toy.cu",
+     "/home/tpr/src/parcagpu-proton/microbenchmarks"}, // FFMA (inner loop)
+    {"_Z12shmem_bouncePfiy", 0, 0x0250, 59, "pc_sample_toy.cu",
+     "/home/tpr/src/parcagpu-proton/microbenchmarks"}, // BAR.SYNC (inner loop)
 
     // hash_churn — integer bit-twiddling kernel
-    {"_Z10hash_churnPjiy", 1, 0x0050, 34,
-     "pc_sample_toy.cu", "/home/tpr/src/parcagpu-proton/microbenchmarks"},  // IMAD (idx calc)
-    {"_Z10hash_churnPjiy", 1, 0x0080, 39,
-     "pc_sample_toy.cu", "/home/tpr/src/parcagpu-proton/microbenchmarks"},  // LDCU (loop start)
-    {"_Z10hash_churnPjiy", 1, 0x0180, 40,
-     "pc_sample_toy.cu", "/home/tpr/src/parcagpu-proton/microbenchmarks"},  // IMAD.SHL (h ^= h << 13)
+    {"_Z10hash_churnPjiy", 1, 0x0050, 34, "pc_sample_toy.cu",
+     "/home/tpr/src/parcagpu-proton/microbenchmarks"}, // IMAD (idx calc)
+    {"_Z10hash_churnPjiy", 1, 0x0080, 39, "pc_sample_toy.cu",
+     "/home/tpr/src/parcagpu-proton/microbenchmarks"}, // LDCU (loop start)
+    {"_Z10hash_churnPjiy", 1, 0x0180, 40, "pc_sample_toy.cu",
+     "/home/tpr/src/parcagpu-proton/microbenchmarks"}, // IMAD.SHL (h ^= h <<
+                                                       // 13)
 
     // trig_storm — FP math kernel
-    {"_Z10trig_stormPfiy", 2, 0x0050, 21,
-     "pc_sample_toy.cu", "/home/tpr/src/parcagpu-proton/microbenchmarks"},  // IMAD (idx calc)
-    {"_Z10trig_stormPfiy", 2, 0x00b0, 25,
-     "pc_sample_toy.cu", "/home/tpr/src/parcagpu-proton/microbenchmarks"},  // FMUL (x * 0.001f)
-    {"_Z10trig_stormPfiy", 2, 0x0f30, 27,
-     "pc_sample_toy.cu", "/home/tpr/src/parcagpu-proton/microbenchmarks"},  // FMUL (sinf*cosf inner)
+    {"_Z10trig_stormPfiy", 2, 0x0050, 21, "pc_sample_toy.cu",
+     "/home/tpr/src/parcagpu-proton/microbenchmarks"}, // IMAD (idx calc)
+    {"_Z10trig_stormPfiy", 2, 0x00b0, 25, "pc_sample_toy.cu",
+     "/home/tpr/src/parcagpu-proton/microbenchmarks"}, // FMUL (x * 0.001f)
+    {"_Z10trig_stormPfiy", 2, 0x0f30, 27, "pc_sample_toy.cu",
+     "/home/tpr/src/parcagpu-proton/microbenchmarks"}, // FMUL (sinf*cosf inner)
 };
 #define NUM_MOCK_SAMPLES (sizeof(__mock_samples) / sizeof(__mock_samples[0]))
 
@@ -539,63 +548,63 @@ static CUpti_PCSamplingStallReason __pc_stall_storage[MAX_PC_DATA][3];
 static volatile uint32_t __pc_latest_correlation = 0;
 
 void __mock_pc_enqueue_correlation(uint32_t correlation_id) {
-    __pc_latest_correlation = correlation_id;
+  __pc_latest_correlation = correlation_id;
 }
 
 CUptiResult cuptiPCSamplingGetData(CUpti_PCSamplingGetDataParams *params) {
-    CUpti_PCSamplingData *data = params->pcSamplingData;
+  CUpti_PCSamplingData *data = params->pcSamplingData;
 
-    if (__mock_ctx_index(params->ctx) == __pc_unknown_ctx) {
-        __atomic_fetch_add(&__pc_getdata_unknown, 1, __ATOMIC_RELAXED);
-        return CUPTI_ERROR_UNKNOWN;
-    }
+  if (__mock_ctx_index(params->ctx) == __pc_unknown_ctx) {
+    __atomic_fetch_add(&__pc_getdata_unknown, 1, __ATOMIC_RELAXED);
+    return CUPTI_ERROR_UNKNOWN;
+  }
 
-    if (data->collectNumPcs == 0) {
-        data->totalNumPcs = 0;
-        data->remainingNumPcs = 0;
-        return CUPTI_SUCCESS;
-    }
-
-    // Cycle through the sample table, emitting a batch each time.
-    static size_t sample_cursor = 0;
-    size_t count = data->collectNumPcs < 4 ? data->collectNumPcs : 4;
-    if (count > NUM_MOCK_SAMPLES)
-        count = NUM_MOCK_SAMPLES;
-    if (count > MAX_PC_DATA)
-        count = MAX_PC_DATA;
-
-    data->totalNumPcs = count;
+  if (data->collectNumPcs == 0) {
+    data->totalNumPcs = 0;
     data->remainingNumPcs = 0;
-    data->totalSamples = count * 9;
-
-    for (size_t i = 0; i < count; i++) {
-        MockPCSample *s = &__mock_samples[(sample_cursor + i) % NUM_MOCK_SAMPLES];
-        CUpti_PCSamplingPCData *pc = &data->pPcData[i];
-        pc->size = sizeof(CUpti_PCSamplingPCData);
-        pc->cubinCrc = __cubin_crc;
-        pc->pcOffset = s->pcOffset;
-        pc->functionIndex = s->functionIndex;
-        pc->functionName = (char *)s->functionName;
-        pc->stallReasonCount = 3;
-        pc->stallReason = __pc_stall_storage[i];
-        for (size_t j = 0; j < 3; j++) {
-            pc->stallReason[j].pcSamplingStallReasonIndex = (uint32_t)j;
-            pc->stallReason[j].samples = (uint32_t)(5 - j * 2);
-        }
-        // Assign a correlation ID from recent-but-not-too-recent launches.
-        // Offset by 20 from the latest to ensure the cuda_correlation BPF
-        // probe has had time to fire and the trace is in pcTraces.
-        uint32_t latest = __pc_latest_correlation;
-        uint32_t back = 20 + (uint32_t)(count - 1 - i);
-        pc->correlationId = (latest > back) ? latest - back : 0;
-    }
-    sample_cursor = (sample_cursor + count) % NUM_MOCK_SAMPLES;
     return CUPTI_SUCCESS;
+  }
+
+  // Cycle through the sample table, emitting a batch each time.
+  static size_t sample_cursor = 0;
+  size_t count = data->collectNumPcs < 4 ? data->collectNumPcs : 4;
+  if (count > NUM_MOCK_SAMPLES)
+    count = NUM_MOCK_SAMPLES;
+  if (count > MAX_PC_DATA)
+    count = MAX_PC_DATA;
+
+  data->totalNumPcs = count;
+  data->remainingNumPcs = 0;
+  data->totalSamples = count * 9;
+
+  for (size_t i = 0; i < count; i++) {
+    MockPCSample *s = &__mock_samples[(sample_cursor + i) % NUM_MOCK_SAMPLES];
+    CUpti_PCSamplingPCData *pc = &data->pPcData[i];
+    pc->size = sizeof(CUpti_PCSamplingPCData);
+    pc->cubinCrc = __cubin_crc;
+    pc->pcOffset = s->pcOffset;
+    pc->functionIndex = s->functionIndex;
+    pc->functionName = (char *)s->functionName;
+    pc->stallReasonCount = 3;
+    pc->stallReason = __pc_stall_storage[i];
+    for (size_t j = 0; j < 3; j++) {
+      pc->stallReason[j].pcSamplingStallReasonIndex = (uint32_t)j;
+      pc->stallReason[j].samples = (uint32_t)(5 - j * 2);
+    }
+    // Assign a correlation ID from recent-but-not-too-recent launches.
+    // Offset by 20 from the latest to ensure the cuda_correlation BPF
+    // probe has had time to fire and the trace is in pcTraces.
+    uint32_t latest = __pc_latest_correlation;
+    uint32_t back = 20 + (uint32_t)(count - 1 - i);
+    pc->correlationId = (latest > back) ? latest - back : 0;
+  }
+  sample_cursor = (sample_cursor + count) % NUM_MOCK_SAMPLES;
+  return CUPTI_SUCCESS;
 }
 
 CUptiResult cuptiGetCubinCrc(CUpti_GetCubinCrcParams *params) {
-    params->cubinCrc = __compute_crc(params->cubin, params->cubinSize);
-    return CUPTI_SUCCESS;
+  params->cubinCrc = __compute_crc(params->cubin, params->cubinSize);
+  return CUPTI_SUCCESS;
 }
 
 // Source correlation: look up the offset in our known table.
@@ -603,21 +612,21 @@ CUptiResult cuptiGetCubinCrc(CUpti_GetCubinCrcParams *params) {
 // when debug info is missing).
 CUptiResult cuptiGetSassToSourceCorrelation(
     CUpti_GetSassToSourceCorrelationParams *params) {
-    for (size_t i = 0; i < NUM_MOCK_SAMPLES; i++) {
-        MockPCSample *s = &__mock_samples[i];
-        if (params->pcOffset == s->pcOffset &&
-            params->functionName && strcmp(params->functionName, s->functionName) == 0) {
-            params->lineNumber = s->lineNumber;
-            params->fileName = strdup(s->fileName);
-            params->dirName = strdup(s->dirName);
-            return CUPTI_SUCCESS;
-        }
+  for (size_t i = 0; i < NUM_MOCK_SAMPLES; i++) {
+    MockPCSample *s = &__mock_samples[i];
+    if (params->pcOffset == s->pcOffset && params->functionName &&
+        strcmp(params->functionName, s->functionName) == 0) {
+      params->lineNumber = s->lineNumber;
+      params->fileName = strdup(s->fileName);
+      params->dirName = strdup(s->dirName);
+      return CUPTI_SUCCESS;
     }
-    // Unknown offset — no source info available.
-    params->lineNumber = 0;
-    params->fileName = NULL;
-    params->dirName = NULL;
-    return CUPTI_SUCCESS;
+  }
+  // Unknown offset — no source info available.
+  params->lineNumber = 0;
+  params->fileName = NULL;
+  params->dirName = NULL;
+  return CUPTI_SUCCESS;
 }
 
 // =========================================================================
@@ -626,51 +635,48 @@ CUptiResult cuptiGetSassToSourceCorrelation(
 // =========================================================================
 
 void __mock_cupti_fire_resource_callbacks(int num_contexts) {
-    if (!__cupti_runtime_api_callback)
-        return;
+  if (!__cupti_runtime_api_callback)
+    return;
 
-    __load_cubin();
+  __load_cubin();
 
-    fprintf(stderr, "[MOCK_CUPTI] Firing resource callbacks (%d contexts)\n",
-            num_contexts);
+  fprintf(stderr, "[MOCK_CUPTI] Firing resource callbacks (%d contexts)\n",
+          num_contexts);
 
-    // 1. CONTEXT_CREATED, one context per simulated GPU (ctx = 1 + index).
-    CUpti_ResourceData resData;
-    if (num_contexts < 1)
-        num_contexts = 1;
-    for (int c = 1; c <= num_contexts && c <= MOCK_MAX_CTX; c++) {
-        memset(&resData, 0, sizeof(resData));
-        resData.context = (CUcontext)(uintptr_t)c;
-        __cupti_runtime_api_callback(
-            __cupti_runtime_api_userdata,
-            CUPTI_CB_DOMAIN_RESOURCE,
-            CUPTI_CBID_RESOURCE_CONTEXT_CREATED,
-            &resData);
-    }
+  // 1. CONTEXT_CREATED, one context per simulated GPU (ctx = 1 + index).
+  CUpti_ResourceData resData;
+  if (num_contexts < 1)
+    num_contexts = 1;
+  for (int c = 1; c <= num_contexts && c <= MOCK_MAX_CTX; c++) {
     memset(&resData, 0, sizeof(resData));
-    resData.context = (CUcontext)(uintptr_t)0x1;
+    resData.context = (CUcontext)(uintptr_t)c;
+    __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
+                                 CUPTI_CB_DOMAIN_RESOURCE,
+                                 CUPTI_CBID_RESOURCE_CONTEXT_CREATED, &resData);
+  }
+  memset(&resData, 0, sizeof(resData));
+  resData.context = (CUcontext)(uintptr_t)0x1;
 
-    // 2. MODULE_LOADED with the real cubin.
-    CUpti_ModuleResourceData modData;
-    memset(&modData, 0, sizeof(modData));
-    if (__cubin_data) {
-        modData.pCubin = __cubin_data;
-        modData.cubinSize = __cubin_size;
-    } else {
-        // Fallback: minimal fake cubin if no file was loaded.
-        static const char fake[] = {0x7f, 'E', 'L', 'F', 0,0,0,0, 0,0,0,0, 0,0,0,0};
-        modData.pCubin = fake;
-        modData.cubinSize = sizeof(fake);
-    }
-    resData.resourceDescriptor = &modData;
-    __cupti_runtime_api_callback(
-        __cupti_runtime_api_userdata,
-        CUPTI_CB_DOMAIN_RESOURCE,
-        CUPTI_CBID_RESOURCE_MODULE_LOADED,
-        &resData);
+  // 2. MODULE_LOADED with the real cubin.
+  CUpti_ModuleResourceData modData;
+  memset(&modData, 0, sizeof(modData));
+  if (__cubin_data) {
+    modData.pCubin = __cubin_data;
+    modData.cubinSize = __cubin_size;
+  } else {
+    // Fallback: minimal fake cubin if no file was loaded.
+    static const char fake[] = {0x7f, 'E', 'L', 'F', 0, 0, 0, 0,
+                                0,    0,   0,   0,   0, 0, 0, 0};
+    modData.pCubin = fake;
+    modData.cubinSize = sizeof(fake);
+  }
+  resData.resourceDescriptor = &modData;
+  __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
+                               CUPTI_CB_DOMAIN_RESOURCE,
+                               CUPTI_CBID_RESOURCE_MODULE_LOADED, &resData);
 }
 
 CUptiResult cuptiActivityDisable(CUpti_ActivityKind kind) {
-    (void)kind;
-    return CUPTI_SUCCESS;
+  (void)kind;
+  return CUPTI_SUCCESS;
 }
