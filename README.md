@@ -223,26 +223,31 @@ make clean
 
 ## Testing
 
+Tests are registered with CTest in `CMakeLists.txt`. Each one has a label:
+
+| Label | Needs | Tests |
+|---|---|---|
+| `unit` | nothing | `machine-gpus`, `profiling-access`, `callback-name`, `nvtx`, `gate` (ThreadSanitizer) |
+| `mock` | nothing (Go for `agent-ctl`) | `cupti-prof`, `graph-rate-limit`, `pc-contexts`, `agent-ctl` |
+| `root` | root, bpftrace; `pc-mock` and `nvtx-real` also need `make bpf-test` | `blocking-mock`, `log`, `pc-mock`, `nvtx-real` |
+| `gpu` | an NVIDIA GPU, root, nvcc | `pc-real`, `graph-repro-real` |
+
 ```bash
-make test                 # Mock CUPTI harness
-make test-nvtx            # NVTX collector
-make test-machine-gpus    # Machine GPU count and the rate limit split
-make test-profiling-access # Driver profiling restriction check
-make test-callback-name   # Name reported for API callbacks
-make test-gate            # PC sampling gate, under ThreadSanitizer
-make test-pc-contexts     # PC sampling start/stop across mock contexts
-make test-agent-ctl       # Control over procctl, from a Go agent
-make test-graph-rate-limit # Graph rate limit at a production launch rate
-make docker-test-run      # make test in a container
-make test-pc-mock         # Mock PC sampling + BPF activity parser (root)
-make test-blocking-mock   # cuda_blocking_call with bpftrace (root)
-make test-log             # Log replay to a late consumer, failed start (root)
-make test-nvtx-real       # Real NVTX clients + BPF parser (root; NVTX_PYTHON=... adds Python)
-make test-multi           # Mock harness + BPF parser in parallel (root)
-make test-pc-real         # Real PC sampling on microbenchmarks/ (root, GPU)
+make test                 # unit + mock (what CI runs without root)
+make test-root            # root tests; the scripts re-exec themselves under sudo
+make test-gpu             # real-GPU tests
+make test-list            # list tests and labels
+make test-<name>          # one test, e.g. make test-nvtx, make test-pc-mock
+make test CTEST_ARGS="-R pc --repeat until-fail:5"   # any extra ctest flags
+make lint                 # clang-format check (what CI runs)
 ```
 
-Only `test-pc-real` needs a GPU. To watch a running process:
+`make test-nvtx-real` also covers the Python client when `NVTX_PYTHON` is set
+to an interpreter with the `nvtx` package. Run the tests with no other
+parcagpu consumer (such as parca-agent) on the machine: `nvtx`, `log`,
+`pc-contexts` and `agent-ctl` assume they are the only one.
+
+To watch a running process:
 
 ```bash
 sudo bpftrace -p <PID> parcagpu.bt   # -p, or probes behind semaphores stay off

@@ -1,4 +1,5 @@
 build/
+build-local/
 test/build/
 test/bpf/vmlinux.h
 test/bpf/activity_parser

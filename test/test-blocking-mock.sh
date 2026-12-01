@@ -20,11 +20,18 @@
 
 set -euo pipefail
 
+# BPF needs root. Re-exec under sudo, keeping the environment and PATH.
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo -E env "PATH=$PATH" "$0" "$@"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+BUILD_DIR="${TEST_BUILD_DIR:-$ROOT/build-local}"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/parcagpu-blocking-mock.XXXXXX")"
 
-LIB="$ROOT/build-local/lib/libparcagpucupti.so"
-TEST_BIN="$ROOT/build-local/bin/test_cupti_prof"
+LIB="$BUILD_DIR/lib/libparcagpucupti.so"
+TEST_BIN="$BUILD_DIR/bin/test_cupti_prof"
 SYNC_US=200
 
 for f in "$LIB" "$TEST_BIN"; do
@@ -33,8 +40,14 @@ done
 command -v bpftrace >/dev/null || { echo "error: bpftrace not found" >&2; exit 1; }
 
 cleanup() {
+  local rc=$?
   [ -n "${TEST_PID:-}" ] && kill "$TEST_PID" 2>/dev/null || true
   wait 2>/dev/null || true
+  if [ "$rc" -eq 0 ]; then
+    rm -rf "$WORK"
+  else
+    echo "logs kept in $WORK" >&2
+  fi
 }
 trap cleanup EXIT
 
@@ -55,11 +68,11 @@ BT_PROG='usdt:'"$LIB"':parcagpu:cuda_blocking_call {
 # BT_LOG. ENABLE defaults to 1; pass "" to leave PARCAGPU_BLOCKING_CALLS unset.
 run_phase() {
   local name="$1" threshold="$2" expected="$3" enable="${4-1}"
-  TEST_LOG="/tmp/parcagpu-blocking-mock-$name-test.log"
-  BT_LOG="/tmp/parcagpu-blocking-mock-$name-bt.log"
+  TEST_LOG="$WORK/$name-test.log"
+  BT_LOG="$WORK/$name-bt.log"
 
   echo "=== Phase $name: sync-us=$SYNC_US threshold=${threshold:-default} ==="
-  env LD_LIBRARY_PATH="$ROOT/build-local/lib:${LD_LIBRARY_PATH:-}" \
+  env LD_LIBRARY_PATH="$BUILD_DIR/lib:${LD_LIBRARY_PATH:-}" \
     ${enable:+PARCAGPU_BLOCKING_CALLS=$enable} \
     ${threshold:+PARCAGPU_BLOCKING_THRESHOLD_US=$threshold} \
     "$TEST_BIN" "$LIB" --launch-rate=50 --sync-us=$SYNC_US --duration=5 \

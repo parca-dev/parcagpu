@@ -19,16 +19,23 @@
 
 set -euo pipefail
 
+# BPF needs root. Re-exec under sudo, keeping the environment and PATH.
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo -E env "PATH=$PATH" "$0" "$@"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+BUILD_DIR="${TEST_BUILD_DIR:-$ROOT/build-local}"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/parcagpu-pc-mock.XXXXXX")"
 
-LIB="$ROOT/build-local/lib/libparcagpucupti.so"
-TEST_BIN="$ROOT/build-local/bin/test_cupti_prof"
+LIB="$BUILD_DIR/lib/libparcagpucupti.so"
+TEST_BIN="$BUILD_DIR/bin/test_cupti_prof"
 BPF="$ROOT/test/bpf/activity_parser"
 CUBIN="$ROOT/test/pc_sample_toy.cubin"
-BPF_LOG="/tmp/parcagpu-pc-mock-bpf.log"
-TEST_LOG="/tmp/parcagpu-pc-mock-test.log"
-SEM_LOG="/tmp/parcagpu-pc-mock-sem.log"
+BPF_LOG="$WORK/bpf.log"
+TEST_LOG="$WORK/test.log"
+SEM_LOG="$WORK/sem.log"
 VERBOSE=""
 
 for arg in "$@"; do
@@ -47,10 +54,16 @@ done
 command -v bpftrace >/dev/null || { echo "error: bpftrace not found" >&2; exit 1; }
 
 cleanup() {
+  local rc=$?
   [ -n "${TEST_PID:-}" ] && kill "$TEST_PID" 2>/dev/null || true
   [ -n "${BPF_PID:-}" ] && kill "$BPF_PID" 2>/dev/null || true
   [ -n "${SEM_PID:-}" ] && kill "$SEM_PID" 2>/dev/null || true
   wait 2>/dev/null || true
+  if [ "$rc" -eq 0 ]; then
+    rm -rf "$WORK"
+  else
+    echo "logs kept in $WORK" >&2
+  fi
 }
 trap cleanup EXIT
 
@@ -67,7 +80,7 @@ trap cleanup EXIT
 # consumer (a parca-agent on the host) already holds it at 1; the refresh
 # replays them regardless.
 echo "=== Starting test_cupti_prof (mock, graph-rate=25 of launch-rate=50) ==="
-LD_LIBRARY_PATH="$ROOT/build-local/lib:${LD_LIBRARY_PATH:-}" \
+LD_LIBRARY_PATH="$BUILD_DIR/lib:${LD_LIBRARY_PATH:-}" \
   PARCAGPU_DEBUG=1 \
   PARCAGPU_PC_SAMPLING_RATE=10000 \
   PARCAGPU_METADATA_REFRESH_MS=1000 \

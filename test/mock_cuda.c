@@ -89,7 +89,11 @@ CUresult cuCtxPopCurrent(CUcontext *ctx) {
 }
 
 // A UUID per device: "MOCKGPU-", zeros, then the device index in byte 15.
-CUresult cuDeviceGetUuid(CUuuid *uuid, CUdevice dev) {
+// parcagpu dlsyms cuDeviceGetUuid_v2 by name, as real drivers export both.
+// Only CUDA 13+ headers map cuDeviceGetUuid to _v2, so define each explicitly
+// to get the same exports whichever headers the mock is built against.
+#undef cuDeviceGetUuid
+CUresult cuDeviceGetUuid_v2(CUuuid *uuid, CUdevice dev) {
   if (uuid == NULL) {
     return CUDA_ERROR_INVALID_VALUE;
   }
@@ -97,6 +101,10 @@ CUresult cuDeviceGetUuid(CUuuid *uuid, CUdevice dev) {
   memset(uuid->bytes + 8, 0, 8);
   uuid->bytes[15] = (char)dev;
   return CUDA_SUCCESS;
+}
+
+CUresult cuDeviceGetUuid(CUuuid *uuid, CUdevice dev) {
+  return cuDeviceGetUuid_v2(uuid, dev);
 }
 
 CUresult cuDeviceGetPCIBusId(char *pciBusId, int len, CUdevice dev) {

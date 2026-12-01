@@ -23,11 +23,18 @@
 
 set -euo pipefail
 
+# BPF needs root. Re-exec under sudo, keeping the environment and PATH.
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo -E env "PATH=$PATH" "$0" "$@"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+BUILD_DIR="${TEST_BUILD_DIR:-$ROOT/build-local}"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/parcagpu-log.XXXXXX")"
 
-LIB="$ROOT/build-local/lib/libparcagpucupti.so"
-TEST_BIN="$ROOT/build-local/bin/test_cupti_prof"
+LIB="$BUILD_DIR/lib/libparcagpucupti.so"
+TEST_BIN="$BUILD_DIR/bin/test_cupti_prof"
 
 for f in "$LIB" "$TEST_BIN"; do
   [ -e "$f" ] || { echo "error: $f not found" >&2; exit 1; }
@@ -35,8 +42,14 @@ done
 command -v bpftrace >/dev/null || { echo "error: bpftrace not found" >&2; exit 1; }
 
 cleanup() {
+  local rc=$?
   [ -n "${TEST_PID:-}" ] && kill "$TEST_PID" 2>/dev/null || true
   wait 2>/dev/null || true
+  if [ "$rc" -eq 0 ]; then
+    rm -rf "$WORK"
+  else
+    echo "logs kept in $WORK" >&2
+  fi
 }
 trap cleanup EXIT
 
@@ -59,11 +72,11 @@ usdt:'"$LIB"':parcagpu:error {
 # has run a second, sets TEST_LOG / BT_LOG / ATTACH_NS.
 run_phase() {
   local name="$1"; shift
-  TEST_LOG="/tmp/parcagpu-log-$name-test.log"
-  BT_LOG="/tmp/parcagpu-log-$name-bt.log"
+  TEST_LOG="$WORK/$name-test.log"
+  BT_LOG="$WORK/$name-bt.log"
 
   echo "=== Phase $name: $* ==="
-  env LD_LIBRARY_PATH="$ROOT/build-local/lib:${LD_LIBRARY_PATH:-}" "$@" \
+  env LD_LIBRARY_PATH="$BUILD_DIR/lib:${LD_LIBRARY_PATH:-}" "$@" \
     "$TEST_BIN" "$LIB" --launch-rate=50 --duration=4 > "$TEST_LOG" 2>&1 &
   TEST_PID=$!
   while kill -0 "$TEST_PID" 2>/dev/null &&
@@ -115,10 +128,10 @@ check_expr "warning on log at warn" \
 check_expr "no info on log at warn" "[ $(count "^L[012] " "$BT_LOG") -eq 0 ]"
 
 # --- Recording every kernel: a second consumer attaches, then detaches ---
-TEST_LOG="/tmp/parcagpu-log-kernels-test.log"
-BT_LOG="/tmp/parcagpu-log-kernels-bt.log"
+TEST_LOG="$WORK/kernels-test.log"
+BT_LOG="$WORK/kernels-bt.log"
 echo "=== Phase kernels ==="
-env LD_LIBRARY_PATH="$ROOT/build-local/lib:${LD_LIBRARY_PATH:-}" \
+env LD_LIBRARY_PATH="$BUILD_DIR/lib:${LD_LIBRARY_PATH:-}" \
   "$TEST_BIN" "$LIB" --launch-rate=50 --duration=7 > "$TEST_LOG" 2>&1 &
 TEST_PID=$!
 while kill -0 "$TEST_PID" 2>/dev/null &&

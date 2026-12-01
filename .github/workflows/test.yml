@@ -1,0 +1,109 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CUDA_HEADERS: ghcr.io/parca-dev/cuda-headers:12
+
+jobs:
+  test:
+    # unit + mock tests: no GPU, no root.
+    name: test (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            cmake g++ make systemtap-sdt-dev
+
+      # Same headers the Docker build uses. The image is never run, only
+      # copied from, so its platform doesn't matter.
+      - name: Install CUDA headers
+        run: |
+          id=$(docker create --platform linux/amd64 "$CUDA_HEADERS" true)
+          sudo docker cp "$id:/usr/local/cuda" /usr/local/
+          docker rm "$id"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: test/agentctl/go.mod
+          cache-dependency-path: test/agentctl/go.sum
+
+      - name: Unit and mock tests
+        run: make test
+
+  test-root:
+    # bpftrace / BPF activity parser tests against mock CUPTI. Hosted runners
+    # have passwordless sudo and a BTF-enabled kernel.
+    name: test-root (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build and BPF dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+            cmake g++ make systemtap-sdt-dev \
+            bpftrace clang llvm libbpf-dev linux-tools-generic
+          # The bpftool wrapper wants a build for the running (azure) kernel,
+          # which isn't packaged for every runner kernel. Dumping vmlinux.h
+          # works with any build, so use the generic one directly.
+          echo "BPFTOOL=$(ls /usr/lib/linux-tools/*/bpftool | head -1)" >> "$GITHUB_ENV"
+
+      - name: Install CUDA headers
+        run: |
+          id=$(docker create --platform linux/amd64 "$CUDA_HEADERS" true)
+          sudo docker cp "$id:/usr/local/cuda" /usr/local/
+          docker rm "$id"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: test/bpf/go.mod
+          cache-dependency-path: test/bpf/go.sum
+
+      - name: Root tests
+        run: make test-root
+
+      # Root test scripts keep their logs on failure, root-owned and 0700.
+      - name: Make logs readable
+        if: failure()
+        run: sudo chmod -R a+rX /tmp/parcagpu-* || true
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-root-logs-${{ matrix.arch }}
+          path: /tmp/parcagpu-*
+          if-no-files-found: ignore
