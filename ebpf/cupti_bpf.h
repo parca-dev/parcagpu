@@ -16,7 +16,7 @@
 // ---------------------------------------------------------------------------
 
 // CUpti_ActivityKind values we care about
-#define CUPTI_ACTIVITY_KIND_KERNEL            3
+#define CUPTI_ACTIVITY_KIND_KERNEL 3
 #define CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL 10
 
 // Matches the layout of CUpti_ActivityKernel5 exactly.
@@ -52,17 +52,17 @@ struct cupti_activity_kernel5 {
   u32 graph_id;        // offset 156
 } __attribute__((aligned(8)));
 
-_Static_assert(
-  sizeof(struct cupti_activity_kernel5) == 160, "cupti_activity_kernel5 size mismatch");
+_Static_assert(sizeof(struct cupti_activity_kernel5) == 160,
+               "cupti_activity_kernel5 size mismatch");
 
 // ---------------------------------------------------------------------------
 // PC sampling records
 // ---------------------------------------------------------------------------
 
 #define STALL_REASON_NAME_LEN 64
-#define MAX_STALL_REASONS     64
-#define MAX_PC_BATCH_SIZE     512
-#define MAX_FUNC_NAME         128
+#define MAX_STALL_REASONS 64
+#define MAX_PC_BATCH_SIZE 512
+#define MAX_FUNC_NAME 128
 
 // Matches CUpti_PCSamplingStallReason (packed, aligned 8).
 struct cupti_stall_reason {
@@ -106,33 +106,34 @@ struct cupti_pc_data {
 // guaranteed to be live until the batch fires, so this BPF-side read is
 // safe even though batching defers the probe call.
 
-#define NVTX_KIND_RANGE_PUSH  1
-#define NVTX_KIND_RANGE_POP   2
+#define NVTX_KIND_RANGE_PUSH 1
+#define NVTX_KIND_RANGE_POP 2
 #define NVTX_KIND_RANGE_START 3
-#define NVTX_KIND_RANGE_END   4
-#define NVTX_KIND_MARK        5
+#define NVTX_KIND_RANGE_END 4
+#define NVTX_KIND_MARK 5
 
-#define NVTX_RESOURCE_OS_THREAD   1
+#define NVTX_RESOURCE_OS_THREAD 1
 #define NVTX_RESOURCE_CUDA_STREAM 2
 #define NVTX_RESOURCE_CUDA_DEVICE 3
 #define NVTX_RESOURCE_CUDA_KERNEL 4
-#define NVTX_RESOURCE_DOMAIN      5
+#define NVTX_RESOURCE_DOMAIN 5
 
 // Must match parcagpu/src/nvtx_collector.cpp kMsgCap.
 #define NVTX_MAX_MSG_LEN 1024
 
 struct cupti_nvtx_event {
-  u64 timestamp_ns;   // offset 0   - CLOCK_MONOTONIC (not wall clock) at the NVTX call
-  u32 tid;            // offset 8
+  u64 timestamp_ns; // offset 0   - CLOCK_MONOTONIC (not wall clock) at the NVTX
+                    // call
+  u32 tid;          // offset 8
   u32 correlation_id; // offset 12
   u32 domain_id;      // offset 16  - 0 = default; else see NVTX_RESOURCE_DOMAIN
   u16 kind;           // offset 20  - NVTX_KIND_*
   u16 flags;          // offset 22  - reserved; 0 in v1
   u32 color;          // offset 24  - ARGB; 0 if unset
-  u32 device_id;      // offset 28  - thread's current device; UINT32_MAX unknown
-  u64 payload;        // offset 32
-  u64 range_id;       // offset 40  - RANGE_START/END pairing
-  u64 message_ptr;    // offset 48  - user pointer; BPF resolves via probe_read
+  u32 device_id;   // offset 28  - thread's current device; UINT32_MAX unknown
+  u64 payload;     // offset 32
+  u64 range_id;    // offset 40  - RANGE_START/END pairing
+  u64 message_ptr; // offset 48  - user pointer; BPF resolves via probe_read
 } __attribute__((aligned(8)));
 
 _Static_assert(sizeof(struct cupti_nvtx_event) == 56,
@@ -153,8 +154,9 @@ struct cupti_kernel_stats_header {
   u32 _pad;     // offset 20
 } __attribute__((aligned(8)));
 
-_Static_assert(sizeof(struct cupti_kernel_stats_header) == 24,
-               "cupti_kernel_stats_header size mismatch with parcagpu/src/kernel_stats.h");
+_Static_assert(
+    sizeof(struct cupti_kernel_stats_header) == 24,
+    "cupti_kernel_stats_header size mismatch with parcagpu/src/kernel_stats.h");
 
 // arg1 of kernel_stats points to arg2 pointers to these. Each is a delta for
 // one (device, stream, kernel name) since the previous firing.
@@ -166,7 +168,8 @@ struct cupti_kernel_stats_entry {
   u64 name_ptr;   // offset 24 - user pointer to the NUL-terminated mangled name
 } __attribute__((aligned(8)));
 
-_Static_assert(sizeof(struct cupti_kernel_stats_entry) == 32,
-               "cupti_kernel_stats_entry size mismatch with parcagpu/src/kernel_stats.h");
+_Static_assert(
+    sizeof(struct cupti_kernel_stats_entry) == 32,
+    "cupti_kernel_stats_entry size mismatch with parcagpu/src/kernel_stats.h");
 
 #endif // CUPTI_BPF_H

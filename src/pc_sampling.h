@@ -87,8 +87,8 @@ struct ConfigureData {
   uint32_t *stallReasonIndices{};
   std::map<size_t, size_t> stallReasonIndexToMetricIndex{};
   std::set<size_t> notIssuedStallReasonIndices{};
-  CUpti_PCSamplingData pcSamplingData{};       // registered with CUPTI config
-  CUpti_PCSamplingData outputData{};           // separate buffer for getData calls
+  CUpti_PCSamplingData pcSamplingData{}; // registered with CUPTI config
+  CUpti_PCSamplingData outputData{};     // separate buffer for getData calls
   std::vector<CUpti_PCSamplingConfigurationInfo> configurationInfos;
 };
 
@@ -153,8 +153,7 @@ public:
   // Stop PC sampling on `context` and drain its data. Kernels resume
   // concurrent execution. No-op (false) unless start(context) succeeded
   // earlier. closeTimeoutNs and backoff are for the gate (pc_gate.h).
-  bool stop(CUcontext context,
-            uint64_t closeTimeoutNs = gate::kCloseTimeoutNs,
+  bool stop(CUcontext context, uint64_t closeTimeoutNs = gate::kCloseTimeoutNs,
             bool backoff = true);
 
   // True when `context`'s window has been open for windowNs. A window
@@ -239,7 +238,7 @@ private:
     const char *data;
     size_t size;
     uint64_t lastEmittedNs; // monotonic; for emitMetadata staleness check
-    std::string path; // Optional original file, not a copy or disk cache.
+    std::string path;       // Optional original file, not a copy or disk cache.
   };
   std::vector<CubinRef> loadedCubins;
 

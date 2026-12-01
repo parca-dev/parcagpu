@@ -41,13 +41,12 @@ DEFINE_DISPATCH(ExternLibCudaDeviceInfo, ctxGetDeviceDI, cuCtxGetDevice,
                 CUdevice *)
 DEFINE_DISPATCH(ExternLibCudaDeviceInfo, deviceGetUuid, cuDeviceGetUuid_v2,
                 CUuuid *, CUdevice)
-DEFINE_DISPATCH(ExternLibCudaDeviceInfo, deviceGetPCIBusId,
-                cuDeviceGetPCIBusId, char *, int, CUdevice)
+DEFINE_DISPATCH(ExternLibCudaDeviceInfo, deviceGetPCIBusId, cuDeviceGetPCIBusId,
+                char *, int, CUdevice)
 } // namespace proton::cuda
 
 // Single call site for the probe (see the fireX wrappers in pc_sampling.cpp).
-__attribute__((noinline)) void fireDeviceInfo(uint32_t dev,
-                                              const uint8_t *uuid,
+__attribute__((noinline)) void fireDeviceInfo(uint32_t dev, const uint8_t *uuid,
                                               const char *pciBusId) {
   PARCAGPU_DEVICE_INFO(dev, uuid, pciBusId);
 }

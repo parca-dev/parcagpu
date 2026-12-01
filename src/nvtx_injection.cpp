@@ -121,14 +121,16 @@ void markA(const char *message) {
 }
 
 nvtxRangeId_t rangeStartEx(const nvtxEventAttributes_t *a) {
-  const nvtxRangeId_t id = g_nextRangeId.fetch_add(1, std::memory_order_relaxed);
+  const nvtxRangeId_t id =
+      g_nextRangeId.fetch_add(1, std::memory_order_relaxed);
   if (captureEnabled())
     captureAttribs(NVTX_KIND_RANGE_START, 0, id, a);
   return id;
 }
 
 nvtxRangeId_t rangeStartA(const char *message) {
-  const nvtxRangeId_t id = g_nextRangeId.fetch_add(1, std::memory_order_relaxed);
+  const nvtxRangeId_t id =
+      g_nextRangeId.fetch_add(1, std::memory_order_relaxed);
   captureEvent(NVTX_KIND_RANGE_START, 0, id, 0, 0, message);
   return id;
 }
@@ -169,7 +171,8 @@ void domainMarkEx(nvtxDomainHandle_t d, const nvtxEventAttributes_t *a) {
 
 nvtxRangeId_t domainRangeStartEx(nvtxDomainHandle_t d,
                                  const nvtxEventAttributes_t *a) {
-  const nvtxRangeId_t id = g_nextRangeId.fetch_add(1, std::memory_order_relaxed);
+  const nvtxRangeId_t id =
+      g_nextRangeId.fetch_add(1, std::memory_order_relaxed);
   if (captureEnabled())
     captureAttribs(NVTX_KIND_RANGE_START, domainId(d), id, a);
   return id;
@@ -201,7 +204,8 @@ nvtxStringHandle_t domainRegisterStringA(nvtxDomainHandle_t, const char *s) {
       g_strings = new std::unordered_map<std::string, const char *>();
     auto it = g_strings->find(s);
     if (it != g_strings->end())
-      return reinterpret_cast<nvtxStringHandle_t>(const_cast<char *>(it->second));
+      return reinterpret_cast<nvtxStringHandle_t>(
+          const_cast<char *>(it->second));
     const char *copy = strdup(s);
     if (!copy)
       return nullptr;
@@ -257,8 +261,7 @@ void nameCuStreamA(void *stream, const char *name) {
 
 // ---- Export table plumbing --------------------------------------------------
 
-template <typename Fn>
-NvtxFunctionPointer fp(Fn fn) {
+template <typename Fn> NvtxFunctionPointer fp(Fn fn) {
   return reinterpret_cast<NvtxFunctionPointer>(fn);
 }
 
@@ -289,7 +292,8 @@ bool assignModule(const NvtxExportTableCallbacks *etbl, NvtxCallbackModule m,
 // Called by each NVTX client copy at its first NVTX call. Must not throw: the
 // caller is C. Returns 1 so the client keeps our handlers; 0 makes it fall
 // back to no-ops.
-extern "C" int InitializeInjectionNvtx2(NvtxGetExportTableFunc_t getExportTable) {
+extern "C" int
+InitializeInjectionNvtx2(NvtxGetExportTableFunc_t getExportTable) {
   using namespace parcagpu::nvtx;
   if (!getExportTable)
     return 0;

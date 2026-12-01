@@ -13,13 +13,13 @@
 //
 // Build: nvcc -O2 -lineinfo -o pc_probe test/pc_probe.cu -lcuda -lcupti
 
-#include <cuda.h>
-#include <cuda_runtime.h>
-#include <cupti_pcsampling.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <cuda.h>
+#include <cuda_runtime.h>
+#include <cupti_pcsampling.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -61,11 +61,12 @@ static CUpti_PCSamplingData allocData(size_t pcs, size_t nStall) {
   CUpti_PCSamplingData d{};
   d.size = sizeof(CUpti_PCSamplingData);
   d.collectNumPcs = pcs;
-  d.pPcData = (CUpti_PCSamplingPCData *)calloc(pcs, sizeof(CUpti_PCSamplingPCData));
+  d.pPcData =
+      (CUpti_PCSamplingPCData *)calloc(pcs, sizeof(CUpti_PCSamplingPCData));
   for (size_t i = 0; i < pcs; i++) {
     d.pPcData[i].size = sizeof(CUpti_PCSamplingPCData);
-    d.pPcData[i].stallReason =
-        (CUpti_PCSamplingStallReason *)calloc(nStall, sizeof(CUpti_PCSamplingStallReason));
+    d.pPcData[i].stallReason = (CUpti_PCSamplingStallReason *)calloc(
+        nStall, sizeof(CUpti_PCSamplingStallReason));
   }
   return d;
 }
@@ -158,24 +159,30 @@ static CUptiResult enable(Dev &d) {
   }
   // As parcagpu configures it.
   CUpti_PCSamplingConfigurationInfo info[6]{};
-  info[0].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_STALL_REASON;
+  info[0].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_STALL_REASON;
   info[0].attributeData.stallReasonData.stallReasonCount = d.nStall;
   info[0].attributeData.stallReasonData.pStallReasonIndex = idx.data();
-  info[1].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_DATA_BUFFER;
+  info[1].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_DATA_BUFFER;
   info[1].attributeData.samplingDataBufferData.samplingDataBuffer = &d.cfgBuf;
-  info[2].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_COLLECTION_MODE;
+  info[2].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_COLLECTION_MODE;
   info[2].attributeData.collectionModeData.collectionMode =
       CUPTI_PC_SAMPLING_COLLECTION_MODE_KERNEL_SERIALIZED;
-  info[3].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_ENABLE_START_STOP_CONTROL;
+  info[3].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_ENABLE_START_STOP_CONTROL;
   info[3].attributeData.enableStartStopControlData.enableStartStopControl = 1;
-  info[4].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SCRATCH_BUFFER_SIZE;
+  info[4].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SCRATCH_BUFFER_SIZE;
   info[4].attributeData.scratchBufferSizeData.scratchBufferSize = 16 << 20;
   CUpti_PCSamplingConfigurationInfoParams cp{};
   cp.size = CUpti_PCSamplingConfigurationInfoParamsSize;
   cp.ctx = d.ctx;
   cp.numAttributes = 5;
   if (const char *per = getenv("PC_PROBE_PERIOD")) {
-    info[5].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_PERIOD;
+    info[5].attributeType =
+        CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_PERIOD;
     info[5].attributeData.samplingPeriodData.samplingPeriod = atoi(per);
     cp.numAttributes = 6;
   }
@@ -227,7 +234,9 @@ int main(int argc, char **argv) {
     else if (!strncmp(argv[i], "--script=", 9))
       script = argv[i] + 9;
     else {
-      fprintf(stderr, "usage: %s [--devs=0,1] [--secs=10] [--script=enable@0,start@0,...]\n",
+      fprintf(stderr,
+              "usage: %s [--devs=0,1] [--secs=10] "
+              "[--script=enable@0,start@0,...]\n",
               argv[0]);
       return 2;
     }
@@ -267,7 +276,8 @@ int main(int argc, char **argv) {
     CU_CHECK(cuDeviceGetUuid(&u, dev));
     const unsigned char *b = (const unsigned char *)u.bytes;
     snprintf(d.uuid, sizeof d.uuid,
-             "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%"
+             "02x%02x",
              b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10],
              b[11], b[12], b[13], b[14], b[15]);
     CU_CHECK(cuDevicePrimaryCtxRetain(&d.ctx, dev));
@@ -308,12 +318,13 @@ int main(int argc, char **argv) {
     }
     if (t >= nextReport) {
       for (auto &d : devs) {
-        printf("{\"pid\":%d,\"t\":%.0f,\"dev\":%d,\"uuid\":\"%s\",\"enabled\":%d,"
-               "\"started\":%d,\"samples\":%llu,\"pcs\":%llu,\"dropped\":%llu,"
-               "\"rounds\":%llu,\"max_round_ms\":%.1f,\"getdata\":\"%s\"}\n",
-               g_pid, nextReport, d.ordinal, d.uuid, d.enabled, d.started,
-               d.samples, d.pcs, d.dropped, d.rounds, d.maxRoundMs,
-               cuptiErr(d.getErr));
+        printf(
+            "{\"pid\":%d,\"t\":%.0f,\"dev\":%d,\"uuid\":\"%s\",\"enabled\":%d,"
+            "\"started\":%d,\"samples\":%llu,\"pcs\":%llu,\"dropped\":%llu,"
+            "\"rounds\":%llu,\"max_round_ms\":%.1f,\"getdata\":\"%s\"}\n",
+            g_pid, nextReport, d.ordinal, d.uuid, d.enabled, d.started,
+            d.samples, d.pcs, d.dropped, d.rounds, d.maxRoundMs,
+            cuptiErr(d.getErr));
         d.samples = d.pcs = d.dropped = d.rounds = 0;
         d.maxRoundMs = 0;
         d.getErr = CUPTI_SUCCESS;

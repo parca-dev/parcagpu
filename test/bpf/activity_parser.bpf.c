@@ -31,10 +31,10 @@
 // USDT spec map — populated by Go loader before uprobe attachment.
 // Keyed by spec ID (uint32); value is struct bpf_usdt_spec.
 struct usdt_specs_t {
-    __uint(type, BPF_MAP_TYPE_HASH);
-    __type(key, u32);
-    __type(value, struct bpf_usdt_spec);
-    __uint(max_entries, 256);
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __type(key, u32);
+  __type(value, struct bpf_usdt_spec);
+  __uint(max_entries, 256);
 } __bpf_usdt_specs SEC(".maps");
 
 // Event sent to user-space for each kernel activity found.
@@ -73,7 +73,7 @@ struct cubin_event {
 // Host blocking-call sample (cuda_blocking_call probe): one CUDA API call that
 // blocked the calling thread (GPU wait, allocation, pinning, module load, ...).
 struct cuda_blocking_call_event {
-  u32 event_type; // EVENT_TYPE_CUDA_BLOCKING_CALL
+  u32 event_type;  // EVENT_TYPE_CUDA_BLOCKING_CALL
   s32 signed_cbid; // >0 runtime cbid, <0 driver cbid
   u64 start_ns;    // CLOCK_MONOTONIC at API ENTER
   u64 end_ns;      // CLOCK_MONOTONIC at API EXIT
@@ -131,52 +131,52 @@ struct nvtx_name_event {
 // Scratch space for building a variable-length nvtx_event before copying it
 // to the ring buffer; too big for the BPF stack.
 struct {
-    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __type(key, u32);
-    __type(value, struct nvtx_event);
-    __uint(max_entries, 1);
+  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+  __type(key, u32);
+  __type(value, struct nvtx_event);
+  __uint(max_entries, 1);
 } nvtx_scratch SEC(".maps");
 
 // Ring buffer for sending events to user-space.
 struct {
-    __uint(type, BPF_MAP_TYPE_RINGBUF);
-    __uint(max_entries, 1 << 20); // 1 MB
+  __uint(type, BPF_MAP_TYPE_RINGBUF);
+  __uint(max_entries, 1 << 20); // 1 MB
 } events SEC(".maps");
 
 // Stall reason name table — indexed by stall reason index.
 // Value is a 64-byte null-terminated string.
 struct {
-    __uint(type, BPF_MAP_TYPE_ARRAY);
-    __type(key, u32);
-    __type(value, char[STALL_REASON_NAME_LEN]);
-    __uint(max_entries, MAX_STALL_REASONS);
+  __uint(type, BPF_MAP_TYPE_ARRAY);
+  __type(key, u32);
+  __type(value, char[STALL_REASON_NAME_LEN]);
+  __uint(max_entries, MAX_STALL_REASONS);
 } stall_reasons SEC(".maps");
 
 // Whether the stall reason map has been populated.
 struct {
-    __uint(type, BPF_MAP_TYPE_ARRAY);
-    __type(key, u32);
-    __type(value, u32);
-    __uint(max_entries, 1);
+  __uint(type, BPF_MAP_TYPE_ARRAY);
+  __type(key, u32);
+  __type(value, u32);
+  __uint(max_entries, 1);
 } stall_map_loaded SEC(".maps");
 
 // Stats counters.
 struct {
-    __uint(type, BPF_MAP_TYPE_ARRAY);
-    __type(key, u32);
-    __type(value, u64);
-    __uint(max_entries, 8);
+  __uint(type, BPF_MAP_TYPE_ARRAY);
+  __type(key, u32);
+  __type(value, u64);
+  __uint(max_entries, 8);
 } stats SEC(".maps");
 
 enum stat_key {
-  STAT_BATCHES = 0,    // number of batch probe invocations
-  STAT_ACTIVITIES = 1, // total activity records scanned
-  STAT_KERNELS = 2,    // kernel activities emitted
-  STAT_DROPS = 3,      // ring buffer full (events dropped)
-  STAT_NVTX_BATCHES = 4,   // nvtx_event_batch probe invocations
-  STAT_NVTX_EVENTS = 5,    // NVTX records read from batches
-  STAT_NVTX_TRUNCATED = 6, // NVTX records past MAX_NVTX_BATCH (skipped)
-  STAT_BLOCKING_EVENTS = 7,    // cuda_blocking_call probe fires
+  STAT_BATCHES = 0,         // number of batch probe invocations
+  STAT_ACTIVITIES = 1,      // total activity records scanned
+  STAT_KERNELS = 2,         // kernel activities emitted
+  STAT_DROPS = 3,           // ring buffer full (events dropped)
+  STAT_NVTX_BATCHES = 4,    // nvtx_event_batch probe invocations
+  STAT_NVTX_EVENTS = 5,     // NVTX records read from batches
+  STAT_NVTX_TRUNCATED = 6,  // NVTX records past MAX_NVTX_BATCH (skipped)
+  STAT_BLOCKING_EVENTS = 7, // cuda_blocking_call probe fires
 };
 
 static __always_inline void add_stat(enum stat_key key, u64 n) {
@@ -352,8 +352,7 @@ int BPF_USDT(handle_pc_sample_batch, u64 ptrs_base, u32 count) {
       continue;
 
     // Reserve ring buffer space for the event.
-    struct pc_sample_event *evt =
-        bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
+    struct pc_sample_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
     if (!evt) {
       bump_stat(STAT_DROPS);
       continue;
@@ -497,10 +496,11 @@ int BPF_USDT(handle_nvtx_resource_name, u32 kind, u64 id, u64 name_ptr) {
 }
 
 SEC("usdt/parcagpu/cuda_blocking_call")
-int BPF_USDT(handle_cuda_blocking_call, u64 start_ns, u64 end_ns, s32 signed_cbid,
-             u32 device_id, u64 weight_ns) {
+int BPF_USDT(handle_cuda_blocking_call, u64 start_ns, u64 end_ns,
+             s32 signed_cbid, u32 device_id, u64 weight_ns) {
   bump_stat(STAT_BLOCKING_EVENTS);
-  struct cuda_blocking_call_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
+  struct cuda_blocking_call_event *evt =
+      bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
   if (!evt) {
     bump_stat(STAT_DROPS);
     return 0;

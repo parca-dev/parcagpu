@@ -33,8 +33,9 @@ constexpr const char *kLogComponent = "nvtx";
 
 // Locked wire format with parcagpu/ebpf/cupti_bpf.h `struct cupti_nvtx_event`.
 // If you change struct nvtx_event in nvtx.h, update the BPF mirror too.
-static_assert(sizeof(struct nvtx_event) == 56,
-              "struct nvtx_event size must match cupti_nvtx_event in BPF mirror");
+static_assert(
+    sizeof(struct nvtx_event) == 56,
+    "struct nvtx_event size must match cupti_nvtx_event in BPF mirror");
 
 namespace parcagpu {
 
@@ -82,7 +83,7 @@ std::atomic<bool> g_tlsKeyCreated{false};
 std::atomic<uint64_t> g_testEventsCaptured{0};
 std::atomic<uint64_t> g_testBatchesFired{0};
 std::atomic<uint64_t> g_testResourceNamesFired{0};
-std::atomic<bool>     g_testForceCapture{false};
+std::atomic<bool> g_testForceCapture{false};
 // Copy of the most recently captured event (and its message), for tests that
 // check field values rather than counts. Only written when force-capture is on.
 struct nvtx_event g_testLastEvent;
@@ -124,9 +125,9 @@ uint32_t currentDeviceId() {
   // ctxGetCurrent/ctxGetDevice are cheap and don't touch sampling state or
   // any CUPTI buffers. Note that proton::cuda::ctxGetCurrent<false> still
   // throws if libcuda.so.1 itself can't be loaded or doesn't expose the
-  // symbol (the <false> only suppresses CUDA-return-value checks). Wrap the whole thing in a
-  // catch-all: NVTX device-id resolution is best-effort, and a UINT32_MAX
-  // sentinel is fine for downstream consumers.
+  // symbol (the <false> only suppresses CUDA-return-value checks). Wrap the
+  // whole thing in a catch-all: NVTX device-id resolution is best-effort, and a
+  // UINT32_MAX sentinel is fine for downstream consumers.
   try {
     CUcontext ctx = nullptr;
     if (proton::cuda::ctxGetCurrent<false>(&ctx) != CUDA_SUCCESS || !ctx) {
@@ -216,21 +217,21 @@ void captureEvent(uint16_t kind, uint32_t domainId, uint64_t rangeId,
     flushBatchLocked(s);
   const uint32_t i = s->count;
   struct nvtx_event *ev = &s->events[i];
-  ev->timestamp_ns   = nowNs();
-  ev->tid            = static_cast<uint32_t>(syscall(SYS_gettid));
+  ev->timestamp_ns = nowNs();
+  ev->tid = static_cast<uint32_t>(syscall(SYS_gettid));
   ev->correlation_id = currentRuntimeCorrelationId();
-  ev->domain_id      = domainId;
-  ev->kind           = kind;
-  ev->flags          = 0;
-  ev->color          = color;
-  ev->device_id      = currentDeviceId();
-  ev->payload        = payload;
-  ev->range_id       = rangeId;
-  char *msg          = s->arena + s->arenaUsed;
-  s->arenaUsed      += static_cast<uint32_t>(copyMessage(msg, message));
-  ev->message        = msg;
-  s->eventPtrs[i]    = ev;
-  s->count           = i + 1;
+  ev->domain_id = domainId;
+  ev->kind = kind;
+  ev->flags = 0;
+  ev->color = color;
+  ev->device_id = currentDeviceId();
+  ev->payload = payload;
+  ev->range_id = rangeId;
+  char *msg = s->arena + s->arenaUsed;
+  s->arenaUsed += static_cast<uint32_t>(copyMessage(msg, message));
+  ev->message = msg;
+  s->eventPtrs[i] = ev;
+  s->count = i + 1;
   if (i == 0)
     s->firstNs = ev->timestamp_ns;
   if (g_testForceCapture.load(std::memory_order_relaxed)) {

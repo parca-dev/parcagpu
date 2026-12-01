@@ -74,8 +74,8 @@ static uint64_t emitMetadataNowNs();
 // Max records per pc_sample_batch probe invocation.
 static constexpr uint32_t PCSampleBatchSize = 128;
 
-__attribute__((noinline)) void firePCSampleBatch(
-    const void **ptrs, uint32_t count, uint32_t dev) {
+__attribute__((noinline)) void firePCSampleBatch(const void **ptrs,
+                                                 uint32_t count, uint32_t dev) {
   PARCAGPU_PC_SAMPLE_BATCH(ptrs, count, dev);
 }
 
@@ -254,7 +254,8 @@ uint32_t getGPUSamplingFrequency() {
 // is what the agent must use to turn sample counts into time.
 uint32_t readSamplingPeriod(CUcontext context) {
   CUpti_PCSamplingConfigurationInfo info{};
-  info.attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_PERIOD;
+  info.attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_PERIOD;
   CUpti_PCSamplingConfigurationInfoParams params{};
   params.size = CUpti_PCSamplingConfigurationInfoParamsSize;
   params.ctx = context;
@@ -457,8 +458,8 @@ void ConfigureData::initialize(CUcontext context, uint32_t factor,
   configurationInfos.emplace_back(configureStartStopControl());
   configurationInfos.emplace_back(configureSamplingBuffer());
   // Bigger scratch buffer so a busy workload (PyTorch-class) doesn't overflow
-  // CUPTI's default within minutes and start returning CUPTI_ERROR_OUT_OF_MEMORY
-  // from cuptiPCSamplingGetData.
+  // CUPTI's default within minutes and start returning
+  // CUPTI_ERROR_OUT_OF_MEMORY from cuptiPCSamplingGetData.
   configurationInfos.emplace_back(configureScratchBuffer());
   // By default do NOT force the hardware buffer size. On Blackwell (sm_120/
   // sm_121, e.g. GB10) under live injection + activity recording, setting
@@ -615,8 +616,7 @@ void PCSampling::initialize(CUcontext context, uint32_t factor,
             /*pPriv=*/NULL,
             /*ctx=*/context,
         };
-        auto result =
-            proton::cupti::pcSamplingEnable<false>(&enableParams);
+        auto result = proton::cupti::pcSamplingEnable<false>(&enableParams);
         if (result != CUPTI_SUCCESS) {
           PLOG_WARN(result, kLogComponent,
                     "PC sampling unavailable on context %u: "
@@ -842,8 +842,7 @@ void PCSampling::prepare(CUcontext context, uint32_t factor,
   gate::Closed gate;
   if (!gate.ok())
     return; // the next launch retries
-  if (!agentCtlAllows(context, envSampling) ||
-      (captureFree && !captureFree()))
+  if (!agentCtlAllows(context, envSampling) || (captureFree && !captureFree()))
     return; // revoked since the caller checked (as above), or capturing
   if (rearm) {
     contextRearmGen[contextId] = gen;
@@ -1095,8 +1094,7 @@ void PCSampling::emitMetadata() {
   if ((cubinSem > 0 || fileSem > 0) && (cubinJoin || refresh)) {
     std::lock_guard<std::mutex> lock(contextMutex);
     for (auto &ref : loadedCubins) {
-      if (cubinJoin ||
-          (nowNs - ref.lastEmittedNs) > refreshPeriodNs) {
+      if (cubinJoin || (nowNs - ref.lastEmittedNs) > refreshPeriodNs) {
         fireCubinLoaded(ref.crc, ref.data, ref.size);
         fireCubinLoadedFile(ref.crc, ref.data, ref.size, ref.path.c_str());
         ref.lastEmittedNs = nowNs;
@@ -1112,8 +1110,7 @@ void PCSampling::emitMetadata() {
   if (cfgSem > 0 && (cfgJoin || refresh)) {
     std::lock_guard<std::mutex> lock(contextMutex);
     for (auto &ref : loadedConfigs) {
-      if (cfgJoin ||
-          (nowNs - ref.lastEmittedNs) > refreshPeriodNs) {
+      if (cfgJoin || (nowNs - ref.lastEmittedNs) > refreshPeriodNs) {
         fireGpuConfig(ref.dev, ref.samplingFactor, ref.clockKHz, ref.smCount);
         ref.lastEmittedNs = nowNs;
       }

@@ -28,8 +28,7 @@ static const char *knownVars[] = {
     "PARCAGPU_BLOCKING_CALLS",
     "PARCAGPU_BLOCKING_THRESHOLD_US",
 };
-static constexpr size_t numKnownVars =
-    sizeof(knownVars) / sizeof(knownVars[0]);
+static constexpr size_t numKnownVars = sizeof(knownVars) / sizeof(knownVars[0]);
 
 static bool isKnown(const char *name, size_t nameLen) {
   for (size_t i = 0; i < numKnownVars; ++i) {
@@ -56,7 +55,8 @@ void validateEnvVars() {
     if (!isKnown(*ep, nameLen)) {
       // Null-terminate for printing.
       char nameBuf[128] = {};
-      size_t copyLen = nameLen < sizeof(nameBuf) - 1 ? nameLen : sizeof(nameBuf) - 1;
+      size_t copyLen =
+          nameLen < sizeof(nameBuf) - 1 ? nameLen : sizeof(nameBuf) - 1;
       std::memcpy(nameBuf, *ep, copyLen);
 
       PLOG_WARN(0, kComponent, "unrecognized env var '%s'", nameBuf);

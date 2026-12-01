@@ -1,4 +1,5 @@
-// pc_multi.cu — standalone check of two PC-sampling questions, no shim involved:
+// pc_multi.cu — standalone check of two PC-sampling questions, no shim
+// involved:
 //   1. Can one process PC-sample several GPUs at once? (one context per GPU,
 //      all started before any kernel runs, kernels run concurrently)
 //   2. Can two processes PC-sample the same GPU at once? Run two copies with
@@ -10,13 +11,13 @@
 // Prints per-device CUPTI return codes and sample counts. Exit 0 only if every
 // device produced samples.
 
-#include <cuda.h>
-#include <cuda_runtime.h>
-#include <cupti_pcsampling.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <cuda.h>
+#include <cuda_runtime.h>
+#include <cupti_pcsampling.h>
 #include <unistd.h>
 #include <vector>
 
@@ -58,11 +59,12 @@ static CUpti_PCSamplingData allocData(size_t pcs, size_t nStall) {
   CUpti_PCSamplingData d{};
   d.size = sizeof(CUpti_PCSamplingData);
   d.collectNumPcs = pcs;
-  d.pPcData = (CUpti_PCSamplingPCData *)calloc(pcs, sizeof(CUpti_PCSamplingPCData));
+  d.pPcData =
+      (CUpti_PCSamplingPCData *)calloc(pcs, sizeof(CUpti_PCSamplingPCData));
   for (size_t i = 0; i < pcs; i++) {
     d.pPcData[i].size = sizeof(CUpti_PCSamplingPCData);
-    d.pPcData[i].stallReason =
-        (CUpti_PCSamplingStallReason *)calloc(nStall, sizeof(CUpti_PCSamplingStallReason));
+    d.pPcData[i].stallReason = (CUpti_PCSamplingStallReason *)calloc(
+        nStall, sizeof(CUpti_PCSamplingStallReason));
   }
   return d;
 }
@@ -134,19 +136,24 @@ static void setup(Dev &d) {
   d.outBuf = allocData(1024, d.nStall);
 
   CUpti_PCSamplingConfigurationInfo info[6]{};
-  info[0].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_STALL_REASON;
+  info[0].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_STALL_REASON;
   info[0].attributeData.stallReasonData.stallReasonCount = d.nStall;
   info[0].attributeData.stallReasonData.pStallReasonIndex = idx.data();
-  info[1].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_DATA_BUFFER;
+  info[1].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_DATA_BUFFER;
   info[1].attributeData.samplingDataBufferData.samplingDataBuffer = &d.cfgBuf;
-  info[2].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_COLLECTION_MODE;
+  info[2].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_COLLECTION_MODE;
   info[2].attributeData.collectionModeData.collectionMode =
       CUPTI_PC_SAMPLING_COLLECTION_MODE_KERNEL_SERIALIZED;
-  info[3].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_ENABLE_START_STOP_CONTROL;
+  info[3].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_ENABLE_START_STOP_CONTROL;
   info[3].attributeData.enableStartStopControlData.enableStartStopControl = 1;
   // Same as the shim: CUPTI's default scratch buffer overflows almost at once
   // under a busy kernel and GetData then returns OUT_OF_MEMORY.
-  info[4].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SCRATCH_BUFFER_SIZE;
+  info[4].attributeType =
+      CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SCRATCH_BUFFER_SIZE;
   info[4].attributeData.scratchBufferSizeData.scratchBufferSize = 16 << 20;
 
   CUpti_PCSamplingConfigurationInfoParams cp{};
@@ -156,7 +163,8 @@ static void setup(Dev &d) {
   // PC_MULTI_PERIOD=<5..31>: set an explicit sampling period (2^n cycles)
   // instead of CUPTI's default.
   if (const char *per = getenv("PC_MULTI_PERIOD")) {
-    info[5].attributeType = CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_PERIOD;
+    info[5].attributeType =
+        CUPTI_PC_SAMPLING_CONFIGURATION_ATTR_TYPE_SAMPLING_PERIOD;
     info[5].attributeData.samplingPeriodData.samplingPeriod = atoi(per);
     cp.numAttributes = 6;
   }
@@ -175,8 +183,7 @@ int main(int argc, char **argv) {
   // PC_MULTI_NOSAMPLE=1 runs the same loop without PC sampling (baseline).
   const bool sample = getenv("PC_MULTI_NOSAMPLE") == nullptr;
   printf("pid %d: %s %d of %d device(s) for %.1fs\n", getpid(),
-         sample ? "sampling" : "NOT sampling", ndev,
-         total, secs);
+         sample ? "sampling" : "NOT sampling", ndev, total, secs);
 
   std::vector<Dev> devs(ndev);
   for (int i = 0; i < ndev; i++) {
@@ -249,8 +256,8 @@ int main(int argc, char **argv) {
     printf("dev %d: enable=%s config=%s start=%s stop=%s getData=%s  "
            "pcs=%llu samples=%llu dropped=%llu\n",
            d.ordinal, cuptiErr(d.enableRes), cuptiErr(d.configRes),
-           cuptiErr(d.startRes), cuptiErr(d.stopRes), cuptiErr(d.getRes),
-           d.pcs, d.samples, d.dropped);
+           cuptiErr(d.startRes), cuptiErr(d.stopRes), cuptiErr(d.getRes), d.pcs,
+           d.samples, d.dropped);
     if (sample && d.samples == 0)
       bad++;
   }
