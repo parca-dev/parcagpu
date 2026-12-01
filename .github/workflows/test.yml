@@ -75,8 +75,11 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             cmake g++ make systemtap-sdt-dev \
-            bpftrace clang llvm libbpf-dev \
-            linux-tools-common "linux-tools-$(uname -r)"
+            bpftrace clang llvm libbpf-dev linux-tools-generic
+          # The bpftool wrapper wants a build for the running (azure) kernel,
+          # which isn't packaged for every runner kernel. Dumping vmlinux.h
+          # works with any build, so use the generic one directly.
+          echo "BPFTOOL=$(ls /usr/lib/linux-tools/*/bpftool | head -1)" >> "$GITHUB_ENV"
 
       - name: Install CUDA headers
         run: |

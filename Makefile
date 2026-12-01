@@ -150,13 +150,18 @@ microbenchmarks/%: microbenchmarks/%.cu
 
 # Run go generate for the BPF test program (compiles .bpf.c via bpf2go)
 # Requires: clang, libbpf-dev, bpftool (for vmlinux.h), Go 1.21+
+# Any bpftool build can dump vmlinux.h; set BPFTOOL when the one on PATH is a
+# wrapper with no binary for the running kernel (e.g. CI runners).
+BPFTOOL ?= bpftool
 generate:
 	@echo "=== Generating BPF objects ==="
 	@if [ ! -f test/bpf/vmlinux.h ]; then \
 		echo "Generating vmlinux.h from kernel BTF..."; \
-		bpftool btf dump file /sys/kernel/btf/vmlinux format c > test/bpf/vmlinux.h; \
+		$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > test/bpf/vmlinux.h.tmp && \
+		mv test/bpf/vmlinux.h.tmp test/bpf/vmlinux.h; \
 	fi
 	@cd test/bpf && \
+		go mod download github.com/parca-dev/usdt && \
 		USDT_HEADERS=$$(go list -m -f '{{.Dir}}' github.com/parca-dev/usdt)/ebpf && \
 		export USDT_HEADERS && \
 		go generate ./...
