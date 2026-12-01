@@ -78,6 +78,15 @@ func root() string {
 	return r
 }
 
+// buildDir is the CMake build directory: $PARCAGPU_BUILD_DIR (set by CTest),
+// else build-local at the repo root.
+func buildDir() string {
+	if d := os.Getenv("PARCAGPU_BUILD_DIR"); d != "" {
+		return d
+	}
+	return filepath.Join(root(), "build-local")
+}
+
 // proc is a test_cupti_prof process under a procctl registry.
 type proc struct {
 	t         *testing.T
@@ -92,11 +101,11 @@ type proc struct {
 // start runs test_cupti_prof with args and env and waits for its region.
 func start(t *testing.T, env []string, args ...string) *proc {
 	t.Helper()
-	bin := filepath.Join(root(), "build-local/bin/test_cupti_prof")
-	lib := filepath.Join(root(), "build-local/lib/libparcagpucupti.so")
+	bin := filepath.Join(buildDir(), "bin/test_cupti_prof")
+	lib := filepath.Join(buildDir(), "lib/libparcagpucupti.so")
 	mockState := filepath.Join(t.TempDir(), "mock_pc_state")
 	cmd := exec.Command(bin, append([]string{lib, "--duration=60"}, args...)...)
-	cmd.Env = append(os.Environ(), "LD_LIBRARY_PATH="+filepath.Join(root(), "build-local/lib"),
+	cmd.Env = append(os.Environ(), "LD_LIBRARY_PATH="+filepath.Join(buildDir(), "lib"),
 		"MOCK_PC_STATE_FILE="+mockState)
 	cmd.Env = append(cmd.Env, env...)
 	out, _ := os.Create(filepath.Join(t.TempDir(), "out.log"))

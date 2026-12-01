@@ -4,8 +4,14 @@
 # Zero => FAIL (cbid not subscribed). Needs an NVIDIA GPU, nvcc, bpftrace, root.
 set -euo pipefail
 
+# BPF needs root. Re-exec under sudo, keeping the environment and PATH.
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo -E env "PATH=$PATH" "$0" "$@"
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LIB="$ROOT/build-local/lib/libparcagpucupti.so"
+BUILD_DIR="${PARCAGPU_BUILD_DIR:-$ROOT/build-local}"
+LIB="$BUILD_DIR/lib/libparcagpucupti.so"
 SECS="${1:-15}"
 BIN="$(mktemp -d)/graph_repro"
 COUNT_LOG="$(mktemp)"

@@ -1,4 +1,4 @@
-.PHONY: all clean test lint build-amd64 build-arm64 build-all cross docker-push docker-test-build docker-test-run format local debug generate bpf-test microbenchmarks test-multi test-pc-real test-pc-mock test-blocking-mock test-graph-rate-limit test-pc-contexts test-nvtx test-nvtx-real test-agent-ctl test-gate test-machine-gpus test-profiling-access test-callback-name test-log
+.PHONY: all clean test lint build-amd64 build-arm64 build-all cross docker-push docker-test-build docker-test-run format local debug generate bpf-test microbenchmarks test-multi test-root test-gpu test-list
 
 LIB_NAME = libparcagpucupti.so
 # Bundled CUPTI that Docker builds ship next to $(LIB_NAME)
@@ -70,40 +70,35 @@ debug:
 	@cmake --build build-local
 	@echo "Debug build complete: build-local/lib/$(LIB_NAME)"
 
-# Run local tests
+# ---- Tests ----------------------------------------------------------------
+# Tests are registered with CTest in CMakeLists.txt, each labeled unit, mock,
+# root or gpu. `make test-list` shows them; `make test-<name>` runs one.
+# Extra ctest flags go in CTEST_ARGS, e.g. CTEST_ARGS="-j4 --repeat until-fail:5".
+CTEST = ctest --test-dir build-local --output-on-failure $(CTEST_ARGS)
+
+# unit + mock: no GPU, no root.
 test: local
-	@echo "=== Running tests ==="
-	@LD_LIBRARY_PATH="$(CURDIR)/build-local/lib:$$LD_LIBRARY_PATH" \
-		./build-local/bin/test_cupti_prof build-local/lib/libparcagpucupti.so --duration=5
+	@$(CTEST) -LE 'root|gpu'
 
-# NVTX collector unit test (mock CUPTI, no GPU, no root)
-# Machine GPU count and the default launch rate limit split (no GPU/root).
-test-machine-gpus: local
-	./build-local/bin/test_machine_gpus
+# bpftrace / BPF activity parser tests against mock CUPTI. No GPU; the scripts
+# re-exec themselves under sudo.
+test-root: local bpf-test
+	@$(CTEST) -L root -LE gpu
 
-# Driver profiling restriction and CAP_SYS_ADMIN check (no GPU/root).
-test-profiling-access: local
-	./build-local/bin/test_profiling_access
+# Real-GPU tests (also need root).
+test-gpu: local bpf-test microbenchmarks
+	@$(CTEST) -L gpu
 
-# Name reported for API callbacks: symbolName only for kernel launches (no GPU/root).
-test-callback-name: local
-	./build-local/bin/test_callback_name
+test-list: local
+	@ctest --test-dir build-local -N --print-labels
+	@ctest --test-dir build-local -N
 
-test-nvtx: local
-	@echo "=== Running NVTX test ==="
-	@LD_LIBRARY_PATH="$(CURDIR)/build-local/lib:$$LD_LIBRARY_PATH" \
-		PARCAGPU_TEST_LIB=build-local/lib/libparcagpucupti.so \
-		./build-local/bin/test_nvtx
+# One test by CTest name: make test-nvtx, make test-pc-mock, ...
+test-%: local
+	@$(CTEST) -R '^$*$$'
 
-# PC sampling gate unit test (no GPU), under ThreadSanitizer. setarch -R:
-# TSAN can't map its shadow memory with recent kernels' ASLR entropy.
-test-gate:
-	@echo "=== Running gate test ==="
-	@mkdir -p build-local/bin
-	@$(CXX) -std=c++17 -O1 -g -fsanitize=thread -Isrc \
-		-I$(or $(CUDA_INCLUDE_DIR),/usr/local/cuda/include) \
-		src/pc_gate.cpp test/test_gate.cpp -o build-local/bin/test_gate -lpthread
-	@setarch -R ./build-local/bin/test_gate
+test-pc-mock test-nvtx-real test-pc-real: bpf-test
+test-pc-real: microbenchmarks
 
 # Clean build artifacts
 clean:
@@ -191,44 +186,6 @@ test-multi: local bpf-test
 	sleep 1; \
 	sudo kill $${BPF_PID} 2>/dev/null; wait $${BPF_PID} 2>/dev/null; \
 	echo "=== test-multi completed (test exit: $${TEST_EXIT}) ==="
-
-# Run pc_sample_toy with BPF activity parser and verify stall reason map is received.
-# Requires: real GPU, root (sudo) for BPF, pc_sample_toy compiled separately.
-test-pc-real: local bpf-test microbenchmarks
-	sudo -E test/test-pc-real.sh
-
-# Real NVTX clients (nvtx3 C headers; Python nvtx package if NVTX_PYTHON is
-# set) loading parcagpu via NVTX_INJECTION64_PATH, consumed by the BPF
-# parser. No GPU; requires root (sudo) for BPF.
-test-nvtx-real: local bpf-test
-	sudo -E test/test-nvtx-real.sh
-
-# Mock PC sampling test — no GPU required, uses mock CUPTI/CUDA. Also covers
-# graph launches (guards driver cuGraphLaunch CBID subscription).
-test-pc-mock: local bpf-test
-	sudo -E test/test-pc-mock.sh
-
-# cuda_blocking_call probe test (mock CUPTI, bpftrace, no GPU)
-test-blocking-mock: local
-	sudo -E test/test-blocking-mock.sh
-
-# Log channel: replay to a late consumer, error on a failed start, level
-# (mock CUPTI, bpftrace, no GPU)
-test-log: local
-	sudo -E test/test-log.sh
-
-# Drives test_cupti_prof at a production TRT-LLM 4-GPU peak (graph rate-limit stress). No GPU.
-test-graph-rate-limit: local
-	test/test-graph-rate-limit.sh
-
-# Agent control over procctl, driven by a Go procctl agent against mock CUPTI.
-# No GPU/root.
-test-agent-ctl: local
-	cd test/agentctl && go test -count=1 -v ./...
-
-# PC sampling start/stop bookkeeping across several mock contexts. No GPU/root.
-test-pc-contexts: local
-	test/test-pc-contexts.sh
 
 # Stock LLVM clang-format style (.clang-format). Covers every tracked C, C++
 # and CUDA source; the proton submodule and generated files are not tracked

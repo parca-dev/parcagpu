@@ -20,12 +20,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-LIB="$ROOT/build-local/lib/libparcagpucupti.so"
-TEST_BIN="$ROOT/build-local/bin/test_cupti_prof"
+BUILD_DIR="${PARCAGPU_BUILD_DIR:-$ROOT/build-local}"
+LIB="$BUILD_DIR/lib/libparcagpucupti.so"
+TEST_BIN="$BUILD_DIR/bin/test_cupti_prof"
 for f in "$LIB" "$TEST_BIN"; do
   [ -f "$f" ] || { echo "error: $f not found (run 'make local')" >&2; exit 1; }
 done
-export LD_LIBRARY_PATH="$ROOT/build-local/lib:${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="$BUILD_DIR/lib:${LD_LIBRARY_PATH:-}"
 export PARCAGPU_PC_SAMPLING_RATE=1000
 
 fail=0

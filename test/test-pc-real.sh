@@ -12,14 +12,21 @@
 
 set -euo pipefail
 
+# BPF needs root. Re-exec under sudo, keeping the environment and PATH.
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo -E env "PATH=$PATH" "$0" "$@"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+BUILD_DIR="${PARCAGPU_BUILD_DIR:-$ROOT/build-local}"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/parcagpu-pc-real.XXXXXX")"
 
-LIB="$ROOT/build-local/lib/libparcagpucupti.so"
+LIB="$BUILD_DIR/lib/libparcagpucupti.so"
 TOY="$ROOT/microbenchmarks/pc_sample_toy"
 BPF="$ROOT/test/bpf/activity_parser"
-BPF_LOG="/tmp/parcagpu-pc-test-bpf.log"
-TOY_LOG="/tmp/parcagpu-pc-test-toy.log"
+BPF_LOG="$WORK/bpf.log"
+TOY_LOG="$WORK/toy.log"
 VERBOSE=""
 
 for arg in "$@"; do
@@ -37,9 +44,15 @@ for f in "$LIB" "$TOY" "$BPF"; do
 done
 
 cleanup() {
+  local rc=$?
   [ -n "${TOY_PID:-}" ] && kill "$TOY_PID" 2>/dev/null || true
   [ -n "${BPF_PID:-}" ] && kill "$BPF_PID" 2>/dev/null || true
   wait 2>/dev/null || true
+  if [ "$rc" -eq 0 ]; then
+    rm -rf "$WORK"
+  else
+    echo "logs kept in $WORK" >&2
+  fi
 }
 trap cleanup EXIT
 

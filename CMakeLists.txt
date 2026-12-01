@@ -280,4 +280,114 @@ if(BUILD_TESTS)
     set_target_properties(nvtx_client PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
+
+    # PC sampling gate unit test, always under ThreadSanitizer.
+    add_executable(test_gate
+        test/test_gate.cpp
+        src/pc_gate.cpp
+    )
+    target_include_directories(test_gate PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_options(test_gate PRIVATE -fsanitize=thread -O1 -g)
+    target_link_options(test_gate PRIVATE -fsanitize=thread)
+    target_link_libraries(test_gate pthread)
+    set_target_properties(test_gate PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    # ---- CTest registration ------------------------------------------------
+    #
+    # Labels select what runs where:
+    #   unit  single-process checks, no GPU or root
+    #   mock  drives libparcagpucupti.so against mock CUDA/CUPTI, no GPU or root
+    #   root  attaches bpftrace or the BPF activity parser; the script re-execs
+    #         itself under sudo
+    #   gpu   needs a real NVIDIA GPU (also labeled root)
+    #
+    # Run with `make test` (unit+mock), `make test-root`, `make test-gpu`, or a
+    # single test with `make test-<name>`.
+    enable_testing()
+
+    set(PARCAGPU_TEST_BIN ${CMAKE_BINARY_DIR}/bin)
+    set(PARCAGPU_TEST_LIB ${CMAKE_BINARY_DIR}/lib/libparcagpucupti.so)
+    set(PARCAGPU_BPF_PARSER ${CMAKE_CURRENT_SOURCE_DIR}/test/bpf/activity_parser)
+
+    # parcagpu_test(<name> LABELS ... [TIMEOUT s] [ENV k=v ...]
+    #               [REQUIRES file ...] COMMAND ...)
+    function(parcagpu_test name)
+        cmake_parse_arguments(T "" "TIMEOUT" "LABELS;ENV;REQUIRES;COMMAND" ${ARGN})
+        if(NOT T_TIMEOUT)
+            set(T_TIMEOUT 120)
+        endif()
+        add_test(NAME ${name} COMMAND ${T_COMMAND}
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(${name} PROPERTIES
+            LABELS "${T_LABELS}"
+            TIMEOUT ${T_TIMEOUT}
+            ENVIRONMENT "PARCAGPU_BUILD_DIR=${CMAKE_BINARY_DIR};LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib;${T_ENV}"
+        )
+        if(T_REQUIRES)
+            set_tests_properties(${name} PROPERTIES REQUIRED_FILES "${T_REQUIRES}")
+        endif()
+        # BPF tests attach to live processes and write fixed /tmp logs; keep
+        # them away from each other and from the timing-sensitive mock tests.
+        if("root" IN_LIST T_LABELS)
+            set_tests_properties(${name} PROPERTIES RUN_SERIAL TRUE)
+        endif()
+    endfunction()
+
+    # unit
+    parcagpu_test(machine-gpus LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_machine_gpus)
+    parcagpu_test(profiling-access LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_profiling_access)
+    parcagpu_test(callback-name LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_callback_name)
+    parcagpu_test(nvtx LABELS unit
+        ENV PARCAGPU_TEST_LIB=${PARCAGPU_TEST_LIB}
+        COMMAND ${PARCAGPU_TEST_BIN}/test_nvtx)
+    # setarch -R: TSan can't map its shadow memory with recent kernels' ASLR
+    # entropy.
+    parcagpu_test(gate LABELS unit
+        COMMAND setarch -R ${PARCAGPU_TEST_BIN}/test_gate)
+
+    # mock
+    parcagpu_test(cupti-prof LABELS mock
+        COMMAND ${PARCAGPU_TEST_BIN}/test_cupti_prof ${PARCAGPU_TEST_LIB} --duration=5)
+    parcagpu_test(graph-rate-limit LABELS mock
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-graph-rate-limit.sh)
+    parcagpu_test(pc-contexts LABELS mock
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-pc-contexts.sh)
+    find_program(GO_EXECUTABLE go)
+    if(GO_EXECUTABLE)
+        add_test(NAME agent-ctl COMMAND ${GO_EXECUTABLE} test -count=1 ./...
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/test/agentctl)
+        set_tests_properties(agent-ctl PROPERTIES
+            LABELS mock
+            TIMEOUT 300
+            ENVIRONMENT "PARCAGPU_BUILD_DIR=${CMAKE_BINARY_DIR}"
+        )
+    else()
+        message(STATUS "go not found: agent-ctl test not registered")
+    endif()
+
+    # root (bpftrace / BPF activity parser, mock CUPTI)
+    parcagpu_test(blocking-mock LABELS root
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-blocking-mock.sh)
+    parcagpu_test(log LABELS root
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-log.sh)
+    parcagpu_test(pc-mock LABELS root
+        REQUIRES ${PARCAGPU_BPF_PARSER}
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-pc-mock.sh)
+    parcagpu_test(nvtx-real LABELS root
+        REQUIRES ${PARCAGPU_BPF_PARSER}
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-nvtx-real.sh)
+
+    # gpu
+    parcagpu_test(pc-real LABELS gpu root
+        REQUIRES ${PARCAGPU_BPF_PARSER}
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-pc-real.sh)
+    parcagpu_test(graph-repro-real LABELS gpu root
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/graph-repro-real.sh)
 endif()
