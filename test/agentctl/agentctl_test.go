@@ -78,10 +78,10 @@ func root() string {
 	return r
 }
 
-// buildDir is the CMake build directory: $PARCAGPU_BUILD_DIR (set by CTest),
+// buildDir is the CMake build directory: $TEST_BUILD_DIR (set by CTest),
 // else build-local at the repo root.
 func buildDir() string {
-	if d := os.Getenv("PARCAGPU_BUILD_DIR"); d != "" {
+	if d := os.Getenv("TEST_BUILD_DIR"); d != "" {
 		return d
 	}
 	return filepath.Join(root(), "build-local")

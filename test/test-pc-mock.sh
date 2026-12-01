@@ -26,7 +26,7 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-BUILD_DIR="${PARCAGPU_BUILD_DIR:-$ROOT/build-local}"
+BUILD_DIR="${TEST_BUILD_DIR:-$ROOT/build-local}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/parcagpu-pc-mock.XXXXXX")"
 
 LIB="$BUILD_DIR/lib/libparcagpucupti.so"

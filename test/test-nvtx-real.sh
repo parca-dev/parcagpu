@@ -29,7 +29,7 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-BUILD_DIR="${PARCAGPU_BUILD_DIR:-$ROOT/build-local}"
+BUILD_DIR="${TEST_BUILD_DIR:-$ROOT/build-local}"
 
 LIB="$BUILD_DIR/lib/libparcagpucupti.so"
 CLIENT="$BUILD_DIR/bin/nvtx_client"

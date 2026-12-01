@@ -10,7 +10,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILD_DIR="${PARCAGPU_BUILD_DIR:-$ROOT/build-local}"
+BUILD_DIR="${TEST_BUILD_DIR:-$ROOT/build-local}"
 LIB="$BUILD_DIR/lib/libparcagpucupti.so"
 SECS="${1:-15}"
 BIN="$(mktemp -d)/graph_repro"

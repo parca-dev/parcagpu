@@ -325,7 +325,7 @@ if(BUILD_TESTS)
         set_tests_properties(${name} PROPERTIES
             LABELS "${T_LABELS}"
             TIMEOUT ${T_TIMEOUT}
-            ENVIRONMENT "PARCAGPU_BUILD_DIR=${CMAKE_BINARY_DIR};LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib;${T_ENV}"
+            ENVIRONMENT "TEST_BUILD_DIR=${CMAKE_BINARY_DIR};LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib;${T_ENV}"
         )
         if(T_REQUIRES)
             set_tests_properties(${name} PROPERTIES REQUIRED_FILES "${T_REQUIRES}")
@@ -366,7 +366,7 @@ if(BUILD_TESTS)
         set_tests_properties(agent-ctl PROPERTIES
             LABELS mock
             TIMEOUT 300
-            ENVIRONMENT "PARCAGPU_BUILD_DIR=${CMAKE_BINARY_DIR}"
+            ENVIRONMENT "TEST_BUILD_DIR=${CMAKE_BINARY_DIR}"
         )
     else()
         message(STATUS "go not found: agent-ctl test not registered")
