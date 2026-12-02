@@ -151,8 +151,13 @@ struct cupti_kernel_stats_header {
   u64 start_ns; // offset 0  - earliest kernel start in the interval
   u64 end_ns;   // offset 8  - latest kernel end in the interval
   u32 seq;      // offset 16 - per-process firing counter
-  u32 _pad;     // offset 20
+  u32 flags;    // offset 20 - KERNEL_STATS_FLAG_* (0 in older shims)
 } __attribute__((aligned(8)));
+
+// Entry name_ptr is CUPTI's own name string, which CUPTI never frees: it may
+// be read after the probe returns. Without this flag the name is a copy freed
+// when the probe returns, so it must be read during the probe.
+#define KERNEL_STATS_FLAG_STABLE_NAMES (1u << 0)
 
 _Static_assert(
     sizeof(struct cupti_kernel_stats_header) == 24,
