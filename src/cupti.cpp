@@ -959,8 +959,8 @@ public:
     }
     kernelActivityEnabled = result == CUPTI_SUCCESS;
     kernel_stats::setActivityEnabled(kernelActivityEnabled);
-
-    syncFlushPeriod();
+    if (kernelActivityEnabled)
+      setFlushPeriod();
 
     parcagpu::agentCtlStart(applyAgentConfig);
 
@@ -1124,37 +1124,32 @@ private:
       PCTransition transition;
       done = CuptiProfiler::instance().pcSampling.applyAgentConfig(commit);
     }
-    if (done) {
-      syncFlushPeriod();
+    if (done)
       syncBlockingCallbacks();
-    }
     return done;
   }
 
-  // While kernel stats are on, have CUPTI's worker hand back partly filled
-  // buffers every second, so kernel_stats (and kernel_executed) stay current
-  // on workloads that launch too few kernels to fill a buffer; while they
-  // are off, leave CUPTI's default. Best effort: Dispatch throws if this
-  // libcupti lacks the symbol.
-  static void syncFlushPeriod() {
-    static std::mutex mu;
-    static int applied = -1; // flush period in ms; -1 = never set
-    std::lock_guard<std::mutex> lock(mu);
-    const int want = kernel_stats::enabled() ? 1000 : 0;
-    if (want == applied)
-      return;
+  static constexpr uint32_t kFlushPeriodMs = 1000;
+
+  // Have CUPTI's worker hand back partly filled activity buffers every
+  // second for as long as kernel activity is on, whatever the agent sets.
+  // kernel_stats (and kernel_executed) stay current on workloads that launch
+  // too few kernels to fill a buffer, and CUDA graph launches stay fast:
+  // with CUPTI's default period of 0, each graph launch gets slower the
+  // longer the process runs (tens of ms per launch within minutes, worse on
+  // a context that had PC sampling enabled). Best effort: Dispatch throws if
+  // this libcupti lacks the symbol.
+  static void setFlushPeriod() {
     try {
-      if (auto r = proton::cupti::activityFlushPeriod<false>(want);
+      if (auto r = proton::cupti::activityFlushPeriod<false>(kFlushPeriodMs);
           r != CUPTI_SUCCESS) {
         PLOG_WARN(r, kLogComponent,
-                  "cuptiActivityFlushPeriod(%d) failed: %s (%d)", want,
-                  cuptiResultName(r), r);
+                  "cuptiActivityFlushPeriod(%u) failed: %s (%d)",
+                  kFlushPeriodMs, cuptiResultName(r), r);
         return;
       }
-      applied = want;
-      PLOG_DEBUG(kLogComponent, "activityFlushPeriod(%d)", want);
+      PLOG_DEBUG(kLogComponent, "activityFlushPeriod(%u)", kFlushPeriodMs);
     } catch (const std::exception &e) {
-      applied = want; // unavailable: don't retry
       PLOG_DEBUG(kLogComponent, "activityFlushPeriod unavailable: %s",
                  e.what());
     }
