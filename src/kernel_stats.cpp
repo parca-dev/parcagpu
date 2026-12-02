@@ -9,7 +9,6 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
-#include <string>
 #include <time.h>
 #include <unordered_map>
 #include <vector>
@@ -36,9 +35,10 @@ namespace {
 constexpr uint64_t kEmitPeriodNs = 1000ULL * 1000 * 1000;
 
 // CUPTI shares one name string across all records of the same kernel, so
-// the pointer identifies the kernel within an interval. The name is copied
-// on first sight in each interval, so a module unloaded mid-interval cannot
-// leave a dangling pointer for the probe to read.
+// the pointer identifies the kernel. CUPTI strdup's the name once per
+// function load and never frees it (not on module unload, context destroy or
+// cuptiFinalize), so the pointer is passed through to the probe as is and the
+// consumer may read it later (kFlagStableNames).
 struct Key {
   uint32_t deviceId;
   uint32_t streamId;
@@ -58,7 +58,6 @@ struct KeyHash {
 };
 
 struct Slot {
-  std::string name;
   uint64_t executions = 0;
   uint64_t totalNs = 0;
 };
@@ -85,12 +84,13 @@ void fire(Interval &iv, uint32_t seq) {
   header.startNs = iv.startNs;
   header.endNs = iv.endNs;
   header.seq = seq;
+  header.flags = kFlagStableNames;
 
   std::vector<Entry> entries;
   entries.reserve(iv.slots.size());
   for (const auto &[key, slot] : iv.slots) {
     entries.push_back(Entry{key.deviceId, key.streamId, slot.executions,
-                            slot.totalNs, slot.name.c_str()});
+                            slot.totalNs, key.name});
   }
   std::vector<const Entry *> ptrs;
   ptrs.reserve(entries.size());
@@ -150,11 +150,9 @@ void record(const CUpti_ActivityKernel5 *k) {
   const Key key{k->deviceId, k->streamId, k->name};
 
   std::lock_guard<std::mutex> lock(g_mutex);
-  auto [it, inserted] = g_interval.slots.try_emplace(key);
-  if (inserted)
-    it->second.name = k->name ? k->name : "";
-  it->second.executions++;
-  it->second.totalNs += dur;
+  auto &slot = g_interval.slots[key];
+  slot.executions++;
+  slot.totalNs += dur;
   g_interval.startNs = std::min(g_interval.startNs, k->start);
   g_interval.endNs = std::max(g_interval.endNs, k->end);
 }
@@ -173,8 +171,8 @@ void maybeEmit(bool force) {
     seq = g_seq++;
     std::swap(iv, g_interval);
   }
-  // Fire outside the lock; iv owns the name strings the probe points at.
-  // A consumer that detached since record() simply misses this firing.
+  // Fire outside the lock. A consumer that detached since record() simply
+  // misses this firing.
   fire(iv, seq);
 }
 

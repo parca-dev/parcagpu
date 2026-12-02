@@ -28,8 +28,14 @@ struct Header {
   uint64_t startNs; // CUPTI timestamp: earliest kernel start in the interval
   uint64_t endNs;   // CUPTI timestamp: latest kernel end in the interval
   uint32_t seq;     // per-process firing counter; a gap means a lost firing
-  uint32_t _pad;
+  uint32_t flags;   // kFlag* bits; zero in shims before kFlagStableNames
 };
+
+// Entry::name is CUPTI's own kernel name string, which CUPTI never frees, so
+// a consumer may read it after the probe returns. Without this bit (shims
+// before it was added) the name is a copy that is freed when the probe
+// returns and must be read during the probe.
+constexpr uint32_t kFlagStableNames = 1u << 0;
 static_assert(sizeof(Header) == 24, "kernel_stats header ABI");
 
 struct Entry {
@@ -37,7 +43,7 @@ struct Entry {
   uint32_t streamId;
   uint64_t executions; // kernel records, graph kernel nodes included
   uint64_t totalNs;    // sum of end - start
-  const char *name;    // mangled kernel name, NUL-terminated
+  const char *name;    // mangled kernel name, NUL-terminated (see flags)
 };
 static_assert(sizeof(Entry) == 32, "kernel_stats entry ABI");
 
