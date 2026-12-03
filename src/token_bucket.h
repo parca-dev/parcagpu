@@ -5,7 +5,8 @@
 #define PARCAGPU_TOKEN_BUCKET_H_
 
 #include <cstdint>
-#include <time.h>
+
+#include "coarse_clock.h"
 
 namespace parcagpu {
 
@@ -35,8 +36,11 @@ public:
   }
 
 private:
+  // Timed with the coarse clock: this runs on every rate-limited launch, and
+  // tokens accrue tick to tick, so the rate is exact on average; within one
+  // tick (1 ms at HZ=1000) no tokens are added.
   void refill() {
-    uint64_t now = nowNs();
+    uint64_t now = coarseNowNs();
     if (lastRefillNs > 0) {
       double elapsed = (now - lastRefillNs) / 1e9;
       tokens += elapsed * rate;
@@ -49,12 +53,6 @@ private:
   // A second's worth of tokens, but at least one: a bucket slower than 1/s
   // would otherwise never fill to a whole token.
   double capacity() const { return rate > 1.0 ? rate : 1.0; }
-
-  static uint64_t nowNs() {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
-  }
 
   double rate;
   double tokens;

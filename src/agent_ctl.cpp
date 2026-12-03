@@ -18,6 +18,7 @@
 
 #include "Driver/Dispatch.h"
 #include "Driver/GPU/CudaApi.h"
+#include "coarse_clock.h"
 #include "kernel_stats.h"
 #include "log.h"
 #include "parcagpu_ctl.h"
@@ -103,12 +104,6 @@ uint64_t pack(const parcagpu_ctl_config &c) {
          ((uint64_t)c.pc_sampling_window_ms << 22) |
          ((uint64_t)c.pc_sampling_gap_ms << 36) |
          ((uint64_t)(c.features & kFeatureMask) << kFeatureShift);
-}
-
-uint64_t coarseNowNs() {
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
-  return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 }
 
 void publishStateLocked() {
@@ -300,6 +295,7 @@ void *releaseThread(void *) {
     try {
       InternalScope internal;
       agentCtlPoll();
+      agentCtlCheckLease();
       // Also in a process making no CUDA calls: note an attach or detach,
       // and replay the log to a consumer that attached since the last tick.
       kernel_stats::logStateChange();
@@ -388,6 +384,13 @@ void agentCtlPoll() {
       apply(p);
   } else if (n == -E2BIG)
     PLOG_WARN(E2BIG, kLogComponent, "agent configuration too large, ignored");
+}
+
+void agentCtlCheckLease() {
+  if (!g_ready.load(std::memory_order_acquire) ||
+      g_apply.load(std::memory_order_acquire) == nullptr || t_applying)
+    return;
+  Update u;
   if (checkLease(&u))
     apply(u);
 }

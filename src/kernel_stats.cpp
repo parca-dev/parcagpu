@@ -127,6 +127,9 @@ void logStateChange() {
   const bool consumer = PARCAGPU_KERNEL_STATS_ENABLED();
   const bool feature = enabled();
   const bool on = activity && buffers && consumer && feature;
+  // Load first: a CAS takes the line exclusive even when it fails.
+  if (g_recording.load(std::memory_order_relaxed) == on)
+    return;
   bool was = !on;
   if (!g_recording.compare_exchange_strong(was, on, std::memory_order_relaxed))
     return; // unchanged, or another thread logs this change

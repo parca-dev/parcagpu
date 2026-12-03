@@ -25,6 +25,7 @@
 #include "Utility/Singleton.h"
 #include "agent_ctl.h"
 #include "callback_name.h"
+#include "coarse_clock.h"
 #include "correlation_filter.h"
 #include "device_info.h"
 #include "env_config.h"
@@ -252,6 +253,27 @@ static uint64_t nowNs() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+}
+
+// Callback work that only needs to happen now and then: re-emitting metadata
+// (stall reasons, cubins, GPU config, devices) to a consumer that attached,
+// or as a periodic refresh; logging a kernel_stats state change; replaying
+// the log to a log consumer that attached. Each thread does it at most once
+// per kHousekeepingNs, so a consumer that attaches is served within that
+// long by any thread making CUDA calls (and within kReleaseTickNs by the
+// release thread, for log and kernel_stats state). Between times a callback
+// pays one coarse clock read for all of it: the checks themselves read
+// clocks and swap shared atomics, which on every call from several
+// launching threads kept their cache lines bouncing between cores.
+static constexpr uint64_t kHousekeepingNs = 10'000'000ULL;
+
+static inline bool housekeepingDue() {
+  thread_local uint64_t next = 0;
+  const uint64_t now = coarseNowNs();
+  if (now < next)
+    return false;
+  next = now + kHousekeepingNs;
+  return true;
 }
 
 // Seed the per-thread RNG lazily.
@@ -1389,6 +1411,15 @@ private:
                 dropped, ctx, streamId);
   }
 
+  // See housekeepingDue.
+  static void housekeeping(CuptiProfiler &profiler) {
+    if (profiler.pcSamplingEnabled)
+      profiler.pcSampling.emitMetadata();
+    device_info::emit();
+    kernel_stats::logStateChange();
+    log::poll();
+  }
+
   static void callbackHandler(void *userdata, CUpti_CallbackDomain domain,
                               CUpti_CallbackId cbid, const void *cbdata_void) {
     // libcupti invokes us from contexts whose callers weren't built with
@@ -1549,7 +1580,8 @@ private:
                 (cfg.active || profiler.pcSampling.envSampling) &&
                 g_streamCaptures.load(std::memory_order_relaxed) == 0) {
               auto &st = g_pcSamplingState;
-              uint64_t now = nowNs();
+              // A 30 ms interval: the coarse clock's tick is close enough.
+              uint64_t now = coarseNowNs();
 
               if ((now - st.lastCheckNs >= kPCSamplingIntervalNs) &&
                   agentCtlAllows(cbdata->context,
@@ -1580,12 +1612,9 @@ private:
                       pcWindowNs(cfg));
               }
             }
-
-            profiler.pcSampling.emitMetadata();
           }
-          device_info::emit();
-          kernel_stats::logStateChange();
-          log::poll();
+          if (housekeepingDue())
+            housekeeping(profiler);
           return;
         }
 
@@ -1619,15 +1648,11 @@ private:
               profiler.pcSampling.collectData(ctx);
             }
           }
-
-          if (!gateOnlyCb)
-            profiler.pcSampling.emitMetadata();
         }
         if (gateOnlyCb)
           return;
-        device_info::emit();
-        kernel_stats::logStateChange();
-        log::poll();
+        if (housekeepingDue())
+          housekeeping(profiler);
 
         if (isBlocking) {
           blockingExit(domain, cbid, correlationId, cbdata->context,
