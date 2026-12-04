@@ -1055,6 +1055,14 @@ static inline uint16_t readSem(unsigned short &sem) {
   return __atomic_load_n(reinterpret_cast<uint16_t *>(&sem), __ATOMIC_RELAXED);
 }
 
+// Records sem as the last count seen in prev and returns the one before. Swaps
+// only on a change: a write on every call would bounce prev's cache line
+// between the threads making CUDA calls.
+static inline uint16_t swapSem(std::atomic<uint16_t> &prev, uint16_t sem) {
+  const uint16_t was = prev.load(std::memory_order_relaxed);
+  return sem == was ? was : prev.exchange(sem, std::memory_order_acq_rel);
+}
+
 void PCSampling::emitMetadata() {
   // Re-emit stall_reason_map and cubin_loaded for late-attaching tracers.
   //
@@ -1074,8 +1082,7 @@ void PCSampling::emitMetadata() {
 
   // Stall reason map (small, ~4KB) — no per-entry state needed.
   const uint16_t stallSem = readSem(parcagpu_stall_reason_map_semaphore);
-  const uint16_t prevStall =
-      prevStallSem.exchange(stallSem, std::memory_order_acq_rel);
+  const uint16_t prevStall = swapSem(prevStallSem, stallSem);
   const bool stallJoin = stallSem > prevStall;
   if (stallReasonMap.data() && stallSem > 0 && (stallJoin || refresh)) {
     PARCAGPU_STALL_REASON_MAP(stallReasonMap.data(),
@@ -1085,11 +1092,9 @@ void PCSampling::emitMetadata() {
   // Cubin loaded — re-fire all cubins on a consumer-join (count increase);
   // on a periodic refresh, re-fire only entries that have gone stale.
   const uint16_t cubinSem = readSem(parcagpu_cubin_loaded_semaphore);
-  const uint16_t prevCubin =
-      prevCubinSem.exchange(cubinSem, std::memory_order_acq_rel);
+  const uint16_t prevCubin = swapSem(prevCubinSem, cubinSem);
   const uint16_t fileSem = readSem(parcagpu_cubin_loaded_file_semaphore);
-  const uint16_t prevFile =
-      prevCubinFileSem.exchange(fileSem, std::memory_order_acq_rel);
+  const uint16_t prevFile = swapSem(prevCubinFileSem, fileSem);
   const bool cubinJoin = cubinSem > prevCubin || fileSem > prevFile;
   if ((cubinSem > 0 || fileSem > 0) && (cubinJoin || refresh)) {
     std::lock_guard<std::mutex> lock(contextMutex);
@@ -1104,8 +1109,7 @@ void PCSampling::emitMetadata() {
 
   // GPU config — same edge-on-consumer-join + stale-refresh pattern as cubins.
   const uint16_t cfgSem = readSem(parcagpu_gpu_config_semaphore);
-  const uint16_t prevCfg =
-      prevConfigSem.exchange(cfgSem, std::memory_order_acq_rel);
+  const uint16_t prevCfg = swapSem(prevConfigSem, cfgSem);
   const bool cfgJoin = cfgSem > prevCfg;
   if (cfgSem > 0 && (cfgJoin || refresh)) {
     std::lock_guard<std::mutex> lock(contextMutex);

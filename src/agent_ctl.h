@@ -36,10 +36,14 @@ void agentCtlStart(AgentApplyFn apply);
 // Stops the release thread. Call before tearing down.
 void agentCtlShutdown();
 
-// Picks up a new configuration from the agent and watches the agent's lease.
-// Call at the top of every CUPTI callback: one atomic load when nothing
-// changed.
+// Picks up a new configuration from the agent. Call at the top of every
+// CUPTI callback: two loads when nothing changed.
 void agentCtlPoll();
+
+// Turns the configuration off once the agent's lease has expired, and back on
+// when it recovers. Lease expiry is a matter of seconds, so the release thread
+// checks it every tick rather than every CUDA call.
+void agentCtlCheckLease();
 
 // Adds ctx's device to the device table reported to the agent. Call from
 // CONTEXT_CREATED.

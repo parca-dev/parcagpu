@@ -126,7 +126,11 @@ void emit() {
   // periodic refresh bounding staleness from detach/attach cycles that net
   // the same count between reads. Same pattern as PCSampling::emitMetadata.
   const uint16_t sem = readSem();
-  const uint16_t prev = g_prevSem.exchange(sem, std::memory_order_acq_rel);
+  // Swap only on a change: a write on every call would bounce this line
+  // between the threads making CUDA calls.
+  uint16_t prev = g_prevSem.load(std::memory_order_relaxed);
+  if (sem != prev)
+    prev = g_prevSem.exchange(sem, std::memory_order_acq_rel);
   if (sem == 0)
     return;
   const bool join = sem > prev;
