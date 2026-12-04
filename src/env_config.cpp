@@ -27,6 +27,7 @@ static const char *knownVars[] = {
     "PARCAGPU_METADATA_REFRESH_MS",
     "PARCAGPU_BLOCKING_CALLS",
     "PARCAGPU_BLOCKING_THRESHOLD_US",
+    "PARCAGPU_LATENCY_TIMESTAMPS",
 };
 static constexpr size_t numKnownVars = sizeof(knownVars) / sizeof(knownVars[0]);
 
