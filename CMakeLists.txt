@@ -378,6 +378,7 @@ if(BUILD_TESTS)
 
     # root (bpftrace / BPF activity parser, mock CUPTI)
     parcagpu_test(blocking-mock LABELS root
+        REQUIRES ${CMAKE_CURRENT_SOURCE_DIR}/test/agentctl/testagent
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-blocking-mock.sh)
     parcagpu_test(log LABELS root
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-log.sh)

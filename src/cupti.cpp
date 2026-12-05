@@ -854,15 +854,6 @@ public:
       return false;
     }
 
-    // cuda_blocking_call is opt-in: CUPTI has no probe-attach hook, so its
-    // callbacks would otherwise cost every blocking call (including polling
-    // queries) even with no agent attached.
-    if (const char *v = getenv("PARCAGPU_BLOCKING_CALLS");
-        v != nullptr && strcmp(v, "0") != 0 && *v != '\0') {
-      blockingCallsEnabled = true;
-      PLOG_DEBUG(kLogComponent, "Blocking-call sampling enabled");
-    }
-
     parcagpu::agentCtlInit();
 
     // Check if PC sampling is supported: asked for by the environment, or
@@ -882,9 +873,7 @@ public:
     parcagpu::agentCtlSetEnvRateLimits(reported(g_eagerRateLimit),
                                        reported(g_graphRateLimit));
     parcagpu::agentCtlSetEnvHWBuffer(parcagpu::pcHardwareBufferMB(0));
-    parcagpu::agentCtlSetEnvFeatures(
-        PARCAGPU_FEATURE_KERNEL_STATS |
-        (blockingCallsEnabled ? PARCAGPU_FEATURE_BLOCKING_CALLS : 0));
+    parcagpu::agentCtlSetEnvFeatures(PARCAGPU_FEATURE_KERNEL_STATS);
     if (pcSamplingEnabled) {
       loadNvperf();
       PLOG_DEBUG(kLogComponent, "PC sampling enabled (serialized mode)");
@@ -936,8 +925,8 @@ public:
         1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API,
         CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz);
 
-    // Blocking-class callbacks for the cuda_blocking_call probe, when
-    // PARCAGPU_BLOCKING_CALLS is set; under an agent, once it turns them on.
+    // Blocking-class callbacks for the cuda_blocking_call probe, once the
+    // agent turns them on (never without an agent).
     syncBlockingCallbacks();
 
     // Context creation always: it drives the device_info probe and feeds
@@ -1070,7 +1059,6 @@ public:
 private:
   std::atomic<bool> initialized{false};
   bool pcSamplingEnabled = false;
-  bool blockingCallsEnabled = false;  // PARCAGPU_BLOCKING_CALLS
   bool kernelActivityEnabled = false; // CONCURRENT_KERNEL activity
 
   // One record saying what parcagpu does in this process, so an agent log
@@ -1082,16 +1070,14 @@ private:
     proton::cupti::getVersion<false>(&cupti);
     PLOG_INFO(kLogComponent,
               "parcagpu %s active: CUDA driver %d.%d.%d, CUPTI v%u (headers "
-              "API %d), kernel activity %s, PC sampling %s, blocking calls "
-              "%s, launch rate limit %.1f/s, graph %.1f/s per thread, agent "
-              "control %s",
+              "API %d), kernel activity %s, PC sampling %s, launch rate "
+              "limit %.1f/s, graph %.1f/s per thread, agent control %s",
               parcagpu::buildVersion(), driver / 1000, (driver % 1000) / 10,
               driver % 10, cupti, CUPTI_API_VERSION,
               kernelActivityEnabled ? "on" : "off",
               !pcSamplingEnabled       ? "off"
               : pcSampling.envSampling ? "on (environment)"
                                        : "available to the agent",
-              blockingCallsEnabled ? "on" : "off",
               g_eagerRateLimit.load(std::memory_order_relaxed),
               g_graphRateLimit.load(std::memory_order_relaxed),
               parcagpu::agentCtlReady() ? "ready" : "unavailable");
@@ -1102,11 +1088,12 @@ private:
   // blocking calls are off, their callbacks return at once.
   std::atomic<bool> blockingCallbacksOn{false};
 
-  // Whether cuda_blocking_call is on: the agent's feature bit, else
-  // PARCAGPU_BLOCKING_CALLS.
+  // Whether cuda_blocking_call is on: only while the agent sets
+  // PARCAGPU_FEATURE_BLOCKING_CALLS. Opt-in because CUPTI has no probe-attach
+  // hook, so its callbacks would cost every blocking call (query polling
+  // included) even with no consumer.
   bool blockingCallsOn() const {
-    return parcagpu::agentCtlFeature(PARCAGPU_FEATURE_BLOCKING_CALLS,
-                                     blockingCallsEnabled);
+    return parcagpu::agentCtlFeature(PARCAGPU_FEATURE_BLOCKING_CALLS, false);
   }
 
   // Enables the blocking-class callbacks the first time blocking calls are
