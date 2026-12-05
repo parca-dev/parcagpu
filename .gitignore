@@ -3,6 +3,7 @@ build-local/
 test/build/
 test/bpf/vmlinux.h
 test/bpf/activity_parser
+test/agentctl/testagent
 test/bpf/activityparser_*.go
 test/bpf/activityparser_*.o
 microbenchmarks/rapid_launch
