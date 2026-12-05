@@ -89,8 +89,9 @@ constexpr uint32_t kFeatureMask = 0xff;
 constexpr int kFeatureShift = 52;
 
 // The features this build knows; the state reports only these.
-constexpr uint32_t kKnownFeatures =
-    PARCAGPU_FEATURE_KERNEL_STATS | PARCAGPU_FEATURE_BLOCKING_CALLS;
+constexpr uint32_t kKnownFeatures = PARCAGPU_FEATURE_KERNEL_STATS |
+                                    PARCAGPU_FEATURE_BLOCKING_CALLS |
+                                    PARCAGPU_FEATURE_LATENCY_TIMESTAMPS;
 // Features in effect without an agent (under g_devMutex).
 uint32_t g_envFeatures = PARCAGPU_FEATURE_KERNEL_STATS;
 

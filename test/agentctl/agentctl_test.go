@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,8 +40,9 @@ type config struct {
 
 // PARCAGPU_FEATURE_*
 const (
-	featureKernelStats   = 1 << 0
-	featureBlockingCalls = 1 << 1
+	featureKernelStats       = 1 << 0
+	featureBlockingCalls     = 1 << 1
+	featureLatencyTimestamps = 1 << 2
 )
 
 type device struct {
@@ -809,5 +811,47 @@ func TestBlockingCallsFeature(t *testing.T) {
 		p.eventually("off by the agent's default", features(p, 0))
 		p.stopAgent()
 		p.eventually("the environment's after lease expiry", features(p, featureKernelStats|featureBlockingCalls))
+	})
+}
+
+// Latency timestamps (queued/submitted in kernel records) follow the agent's
+// bit only (no environment variable), and each change reaches CUPTI.
+func TestLatencyTimestampsFeature(t *testing.T) {
+	features := func(p *proc, want uint32) func() error {
+		return func() error {
+			s, err := p.state()
+			if err == nil && s.Features != want {
+				err = fmt.Errorf("features %#x", s.Features)
+			}
+			return err
+		}
+	}
+	calls := func(p *proc, arg string, want int) func() error {
+		return func() error {
+			b, err := os.ReadFile(p.out)
+			if err != nil {
+				return err
+			}
+			n := strings.Count(string(b),
+				"[MOCK_CUPTI] cuptiActivityEnableLatencyTimestamps("+arg+")")
+			if n != want {
+				return fmt.Errorf("cuptiActivityEnableLatencyTimestamps(%s) called %d times", arg, n)
+			}
+			return nil
+		}
+	}
+	t.Run("agent only", func(t *testing.T) {
+		p := start(t, []string{"PARCAGPU_LATENCY_TIMESTAMPS=1"}, "--num-gpus=1")
+		p.devices(1)
+		p.eventually("off without an agent, environment ignored", features(p, featureKernelStats))
+		p.eventually("CUPTI not asked", calls(p, "1", 0))
+		if !p.write(&config{Features: featureLatencyTimestamps}, 5*time.Second) {
+			t.Fatal("not acked")
+		}
+		p.eventually("on by the agent", features(p, featureLatencyTimestamps))
+		p.eventually("CUPTI turned on", calls(p, "1", 1))
+		p.stopAgent()
+		p.eventually("off after lease expiry", features(p, featureKernelStats))
+		p.eventually("CUPTI turned off", calls(p, "0", 1))
 	})
 }

@@ -103,6 +103,7 @@ checks first. A 0 leaves the setting to the environment.
 | Metadata refresh | `PARCAGPU_METADATA_REFRESH_MS` | From the next launch; lowering it refreshes at once. |
 | Blocking threshold, 1 µs-1 s | `PARCAGPU_BLOCKING_THRESHOLD_US` | From the next blocking call. The environment's 0 (every call) has no equivalent. |
 | Features `kernel_stats` and `blocking_calls` | `PARCAGPU_BLOCKING_CALLS` | Each is off unless the agent sets its bit (`PARCAGPU_FEATURE_*`). Reported. |
+| Feature `latency_timestamps` | none: agent only | `queued` and `submitted` in kernel records. Off unless the agent sets its bit; applied live. Costs CUPTI about 1 µs of CPU per eager launch while on. Reported. |
 
 parcagpu acknowledges a configuration once it takes effect, so an ack with a
 device off means its GPU is free. A small thread does this within ~100 ms even
@@ -121,7 +122,7 @@ the driver API, positive for the runtime API. Timestamps are
 |---|---|---|
 | `cuda_correlation` | correlationId, cbid, name | A launch (kernel or graph), from the launching thread so the CPU stack is the caller's. Rate limited. |
 | `kernel_executed` | start, end, correlationId, deviceId, streamId, graphId, graphNodeId, name | Timing of a kernel whose launch passed the rate limit. |
-| `activity_batch` | ptrs, count | The same kernels as raw CUPTI activity records. |
+| `activity_batch` | ptrs, count | The same kernels as raw CUPTI activity records. With latency timestamps on, eager kernels' records also carry `queued` (written to the command buffer) and `submitted` (the GPU reached it); otherwise both are 0. |
 | `kernel_stats` | header, entries, count | Exact kernel counts and summed durations per device, stream and kernel name, counted before rate limiting. Deltas, at most once a second and at exit; more than 256 entries split across firings. Under the agent, only with `PARCAGPU_FEATURE_KERNEL_STATS`. Layouts: `src/kernel_stats.h`, `ebpf/cupti_bpf.h`. |
 | `cuda_blocking_call` | startNs, endNs, cbid, deviceId, weightNs | A CUDA call that blocked the host thread: GPU waits (synchronize, sync memcpy, free, stream and event queries), device and pinned allocation, VMM map and unmap, module loading, graph instantiate, update and upload. Async enqueues are excluded. Fired inside the call. `deviceId` is `UINT32_MAX` if unknown; `weightNs` is the time the sample stands for (see `PARCAGPU_BLOCKING_THRESHOLD_US`). Opt in: `PARCAGPU_BLOCKING_CALLS`, or the agent's `PARCAGPU_FEATURE_BLOCKING_CALLS`. |
 | `pc_sample_batch` | records, count, deviceId | PC sampling records. |
