@@ -857,12 +857,6 @@ public:
       return false;
     }
 
-    // Kernel latency timestamps are opt-in: CUPTI collects them on every
-    // launch, consumer or not (syncLatencyTimestamps).
-    if (const char *v = getenv("PARCAGPU_LATENCY_TIMESTAMPS");
-        v != nullptr && strcmp(v, "0") != 0 && *v != '\0')
-      latencyTimestampsEnv = true;
-
     // cuda_blocking_call is opt-in: CUPTI has no probe-attach hook, so its
     // callbacks would otherwise cost every blocking call (including polling
     // queries) even with no agent attached.
@@ -893,8 +887,7 @@ public:
     parcagpu::agentCtlSetEnvHWBuffer(parcagpu::pcHardwareBufferMB(0));
     parcagpu::agentCtlSetEnvFeatures(
         PARCAGPU_FEATURE_KERNEL_STATS |
-        (blockingCallsEnabled ? PARCAGPU_FEATURE_BLOCKING_CALLS : 0) |
-        (latencyTimestampsEnv ? PARCAGPU_FEATURE_LATENCY_TIMESTAMPS : 0));
+        (blockingCallsEnabled ? PARCAGPU_FEATURE_BLOCKING_CALLS : 0));
     if (pcSamplingEnabled) {
       loadNvperf();
       PLOG_DEBUG(kLogComponent, "PC sampling enabled (serialized mode)");
@@ -1084,7 +1077,6 @@ private:
   bool pcSamplingEnabled = false;
   bool blockingCallsEnabled = false;  // PARCAGPU_BLOCKING_CALLS
   bool kernelActivityEnabled = false; // CONCURRENT_KERNEL activity
-  bool latencyTimestampsEnv = false;  // PARCAGPU_LATENCY_TIMESTAMPS
   // Whether CUPTI collects queued/submitted (syncLatencyTimestamps).
   std::atomic<bool> latencyTimestampsOn{false};
   std::mutex latencyTimestampsMutex;
@@ -1172,12 +1164,12 @@ private:
   }
 
   // Kernel activity records carry `queued` (the launch was written to the
-  // command buffer) and `submitted` (that buffer was handed to the GPU) next
+  // command buffer) and `submitted` (the GPU reached it) next
   // to `start` and `end`, so a reader can tell how long a kernel waited
   // before it ran. CUPTI leaves both at 0 unless asked, and asking costs
   // about 1 us of CPU per eager launch (31% of a single thread's launch rate
-  // on a GB10), with or without a consumer: so on only with the agent's
-  // PARCAGPU_FEATURE_LATENCY_TIMESTAMPS, else PARCAGPU_LATENCY_TIMESTAMPS.
+  // on a GB10), with or without a consumer: so on only while the agent sets
+  // PARCAGPU_FEATURE_LATENCY_TIMESTAMPS. No environment variable.
   // CUPTI's documentation asks for the setting before CUDA initializes, but
   // CUPTI 13 applies a change at any time, both ways, to the launches that
   // follow. Best effort: Dispatch throws if this libcupti lacks the symbol.
@@ -1185,8 +1177,8 @@ private:
     CuptiProfiler &p = instance();
     if (!p.kernelActivityEnabled)
       return;
-    const bool want = parcagpu::agentCtlFeature(
-        PARCAGPU_FEATURE_LATENCY_TIMESTAMPS, p.latencyTimestampsEnv);
+    const bool want =
+        parcagpu::agentCtlFeature(PARCAGPU_FEATURE_LATENCY_TIMESTAMPS, false);
     if (p.latencyTimestampsOn.load(std::memory_order_acquire) == want)
       return;
     std::lock_guard<std::mutex> lock(p.latencyTimestampsMutex);

@@ -814,9 +814,8 @@ func TestBlockingCallsFeature(t *testing.T) {
 	})
 }
 
-// Latency timestamps (queued/submitted in kernel records) follow
-// PARCAGPU_LATENCY_TIMESTAMPS without an agent and the agent's bit under it,
-// and each change reaches CUPTI.
+// Latency timestamps (queued/submitted in kernel records) follow the agent's
+// bit only (no environment variable), and each change reaches CUPTI.
 func TestLatencyTimestampsFeature(t *testing.T) {
 	features := func(p *proc, want uint32) func() error {
 		return func() error {
@@ -841,10 +840,10 @@ func TestLatencyTimestampsFeature(t *testing.T) {
 			return nil
 		}
 	}
-	t.Run("environment off", func(t *testing.T) {
-		p := start(t, nil, "--num-gpus=1")
+	t.Run("agent only", func(t *testing.T) {
+		p := start(t, []string{"PARCAGPU_LATENCY_TIMESTAMPS=1"}, "--num-gpus=1")
 		p.devices(1)
-		p.eventually("off without the environment", features(p, featureKernelStats))
+		p.eventually("off without an agent, environment ignored", features(p, featureKernelStats))
 		p.eventually("CUPTI not asked", calls(p, "1", 0))
 		if !p.write(&config{Features: featureLatencyTimestamps}, 5*time.Second) {
 			t.Fatal("not acked")
@@ -853,17 +852,6 @@ func TestLatencyTimestampsFeature(t *testing.T) {
 		p.eventually("CUPTI turned on", calls(p, "1", 1))
 		p.stopAgent()
 		p.eventually("off after lease expiry", features(p, featureKernelStats))
-		p.eventually("CUPTI turned off", calls(p, "0", 1))
-	})
-	t.Run("environment on", func(t *testing.T) {
-		p := start(t, []string{"PARCAGPU_LATENCY_TIMESTAMPS=1"}, "--num-gpus=1")
-		p.devices(1)
-		p.eventually("on by the environment", features(p, featureKernelStats|featureLatencyTimestamps))
-		p.eventually("CUPTI turned on", calls(p, "1", 1))
-		if !p.write(&config{}, 5*time.Second) {
-			t.Fatal("not acked")
-		}
-		p.eventually("off by the agent's default", features(p, 0))
 		p.eventually("CUPTI turned off", calls(p, "0", 1))
 	})
 }

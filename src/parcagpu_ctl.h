@@ -14,9 +14,9 @@
 
 #define PARCAGPU_CTL_CONSUMER "parcagpu"
 // 1: PC sampling and launch rate limits. 2: features. 3: pc_hw_buffer_mb,
-// metadata_refresh_ms, blocking_threshold_us. 4:
-// PARCAGPU_FEATURE_LATENCY_TIMESTAMPS.
-#define PARCAGPU_CTL_SCHEMA_VERSION 4
+// metadata_refresh_ms, blocking_threshold_us. A new PARCAGPU_FEATURE_* bit
+// is not a new version (see features).
+#define PARCAGPU_CTL_SCHEMA_VERSION 3
 #define PARCAGPU_CTL_MAX_DEVICES 16
 // The config's size in 32-bit words, room for knobs to come included.
 #define PARCAGPU_CTL_CONFIG_WORDS 32
@@ -39,7 +39,10 @@ struct parcagpu_ctl_config {
   uint32_t graph_rate_limit; // CUDA graph launches
 
   // PARCAGPU_FEATURE_* bits: optional instrumentation, off unless set.
-  // Unknown bits are ignored. Schema version 2.
+  // Unknown bits are ignored, and the state's features reports the bits in
+  // effect, so an agent may set a bit a process doesn't know and learn from
+  // the state whether it took: adding a bit needs no new schema version.
+  // Schema version 2.
   uint32_t features;
 
   // CUPTI's PC sampling hardware buffer, MB (as PARCAGPU_PC_HW_BUFFER_MB):
@@ -87,11 +90,11 @@ struct parcagpu_ctl_config {
 // on if PARCAGPU_BLOCKING_CALLS is set.
 #define PARCAGPU_FEATURE_BLOCKING_CALLS (1u << 1)
 // queued and submitted timestamps in kernel activity records (activity_batch):
-// when the launch was written to the command buffer and when that buffer was
-// handed to the GPU. Eager launches only; CUPTI leaves them 0 for graph
-// kernels. Costs about 1 us of CPU per kernel launch while on (CUPTI's).
-// Without an agent, on if PARCAGPU_LATENCY_TIMESTAMPS is set. Schema version
-// 4.
+// when the launch was written to the command buffer and when the GPU reached
+// it (~start when the GPU is idle; later than the launch call's return when
+// the stream is backed up). Eager launches only; CUPTI leaves them 0 for
+// graph kernels. Costs about 1 us of CPU per kernel launch while on (CUPTI's).
+// Agent only: no environment variable, off without an agent.
 #define PARCAGPU_FEATURE_LATENCY_TIMESTAMPS (1u << 2)
 
 enum {
