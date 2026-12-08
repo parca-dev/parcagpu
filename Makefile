@@ -1,4 +1,4 @@
-.PHONY: all clean test lint build-amd64 build-arm64 build-all cross docker-push docker-test-build docker-test-run format local debug generate bpf-test microbenchmarks test-multi test-root test-gpu test-list
+.PHONY: all clean test test-agent lint build-amd64 build-arm64 build-all cross docker-push docker-test-build docker-test-run format local debug generate bpf-test microbenchmarks test-multi test-root test-gpu test-list
 
 LIB_NAME = libparcagpucupti.so
 # Bundled CUPTI that Docker builds ship next to $(LIB_NAME)
@@ -88,7 +88,7 @@ test: local
 
 # bpftrace / BPF activity parser tests against mock CUPTI. No GPU; the scripts
 # re-exec themselves under sudo.
-test-root: local bpf-test
+test-root: local bpf-test test-agent
 	@$(CTEST) -L root -LE gpu
 
 # Real-GPU tests (also need root).
@@ -104,6 +104,7 @@ test-%: local
 	@$(CTEST) -R '^$*$$'
 
 test-pc-mock test-nvtx-real test-pc-real: bpf-test
+test-blocking-mock: test-agent
 test-pc-real: microbenchmarks
 
 # Clean build artifacts
@@ -173,6 +174,10 @@ generate:
 		go generate ./...
 
 # Build the BPF activity parser test program
+# Stand-in agent for shell tests that need a feature bit (test-blocking-mock).
+test-agent:
+	@cd test/agentctl && CGO_ENABLED=0 go build -o testagent ./cmd/testagent
+
 bpf-test: generate
 	@echo "=== Building BPF activity parser test ==="
 	@cd test/bpf && CGO_ENABLED=0 go build -o activity_parser .

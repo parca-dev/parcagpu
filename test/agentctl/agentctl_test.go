@@ -778,8 +778,8 @@ func TestKernelStatsFeature(t *testing.T) {
 	p.eventually("on after lease expiry", features(featureKernelStats))
 }
 
-// cuda_blocking_call follows PARCAGPU_BLOCKING_CALLS without an agent, and
-// the agent's bit under it.
+// cuda_blocking_call follows the agent's bit only: off without an agent, the
+// retired PARCAGPU_BLOCKING_CALLS ignored, and off again on lease expiry.
 func TestBlockingCallsFeature(t *testing.T) {
 	features := func(p *proc, want uint32) func() error {
 		return func() error {
@@ -790,24 +790,13 @@ func TestBlockingCallsFeature(t *testing.T) {
 			return err
 		}
 	}
-	t.Run("environment off", func(t *testing.T) {
-		p := start(t, nil, "--num-gpus=1")
-		p.devices(1)
-		p.eventually("off without the environment", features(p, featureKernelStats))
-		if !p.write(&config{Features: featureBlockingCalls}, 5*time.Second) {
-			t.Fatal("not acked")
-		}
-		p.eventually("on by the agent", features(p, featureBlockingCalls))
-	})
-	t.Run("environment on", func(t *testing.T) {
-		p := start(t, []string{"PARCAGPU_BLOCKING_CALLS=1"}, "--num-gpus=1")
-		p.devices(1)
-		p.eventually("on by the environment", features(p, featureKernelStats|featureBlockingCalls))
-		if !p.write(&config{}, 5*time.Second) {
-			t.Fatal("not acked")
-		}
-		p.eventually("off by the agent's default", features(p, 0))
-		p.stopAgent()
-		p.eventually("the environment's after lease expiry", features(p, featureKernelStats|featureBlockingCalls))
-	})
+	p := start(t, []string{"PARCAGPU_BLOCKING_CALLS=1"}, "--num-gpus=1")
+	p.devices(1)
+	p.eventually("off without an agent", features(p, featureKernelStats))
+	if !p.write(&config{Features: featureBlockingCalls}, 5*time.Second) {
+		t.Fatal("not acked")
+	}
+	p.eventually("on by the agent", features(p, featureBlockingCalls))
+	p.stopAgent()
+	p.eventually("off after lease expiry", features(p, featureKernelStats))
 }

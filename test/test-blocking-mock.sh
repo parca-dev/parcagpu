@@ -6,13 +6,14 @@
 # Phase 1 (default threshold, 10 us): every 200 us sync is reported with
 #   weight == duration; runtime syncs are reported once (cbid 131), not
 #   again as their nested driver call; pure driver syncs report cbid -126.
-# All probe phases set PARCAGPU_BLOCKING_CALLS=1; phase "off" leaves it unset
-#   and checks that no blocking callbacks are enabled and nothing fires.
+# Blocking calls are agent-only: the probe phases run test/agentctl/testagent
+#   to set PARCAGPU_FEATURE_BLOCKING_CALLS; phase "off" runs without it and
+#   checks that no blocking callbacks are enabled and nothing fires.
 # Phase 2 (PARCAGPU_BLOCKING_THRESHOLD_US=1000): 200 us syncs are below T, so
 #   only some are reported, each with weight == T.
 #
 # Prerequisites:
-#   make local
+#   make local test-agent
 #   bpftrace
 #
 # Usage:
@@ -32,9 +33,11 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/parcagpu-blocking-mock.XXXXXX")"
 
 LIB="$BUILD_DIR/lib/libparcagpucupti.so"
 TEST_BIN="$BUILD_DIR/bin/test_cupti_prof"
+AGENT="$ROOT/test/agentctl/testagent"
 SYNC_US=200
+FEATURE_BLOCKING_CALLS=0x2 # PARCAGPU_FEATURE_BLOCKING_CALLS
 
-for f in "$LIB" "$TEST_BIN"; do
+for f in "$LIB" "$TEST_BIN" "$AGENT"; do
   [ -e "$f" ] || { echo "error: $f not found" >&2; exit 1; }
 done
 command -v bpftrace >/dev/null || { echo "error: bpftrace not found" >&2; exit 1; }
@@ -42,6 +45,7 @@ command -v bpftrace >/dev/null || { echo "error: bpftrace not found" >&2; exit 1
 cleanup() {
   local rc=$?
   [ -n "${TEST_PID:-}" ] && kill "$TEST_PID" 2>/dev/null || true
+  [ -n "${AGENT_PID:-}" ] && kill "$AGENT_PID" 2>/dev/null || true
   wait 2>/dev/null || true
   if [ "$rc" -eq 0 ]; then
     rm -rf "$WORK"
@@ -65,7 +69,8 @@ BT_PROG='usdt:'"$LIB"':parcagpu:cuda_blocking_call {
 }'
 
 # run_phase NAME THRESHOLD_US EXPECTED_WEIGHT_NS [ENABLE] — sets TEST_LOG /
-# BT_LOG. ENABLE defaults to 1; pass "" to leave PARCAGPU_BLOCKING_CALLS unset.
+# BT_LOG. ENABLE defaults to 1: testagent turns blocking calls on; pass "" to
+# run without an agent.
 run_phase() {
   local name="$1" threshold="$2" expected="$3" enable="${4-1}"
   TEST_LOG="$WORK/$name-test.log"
@@ -73,7 +78,6 @@ run_phase() {
 
   echo "=== Phase $name: sync-us=$SYNC_US threshold=${threshold:-default} ==="
   env LD_LIBRARY_PATH="$BUILD_DIR/lib:${LD_LIBRARY_PATH:-}" \
-    ${enable:+PARCAGPU_BLOCKING_CALLS=$enable} \
     ${threshold:+PARCAGPU_BLOCKING_THRESHOLD_US=$threshold} \
     "$TEST_BIN" "$LIB" --launch-rate=50 --sync-us=$SYNC_US --duration=5 \
     > "$TEST_LOG" 2>&1 &
@@ -83,11 +87,22 @@ run_phase() {
     sleep 0.1
   done
 
+  if [ -n "$enable" ]; then
+    AGENT_LOG="$WORK/$name-agent.log"
+    "$AGENT" -pid "$TEST_PID" -features "$FEATURE_BLOCKING_CALLS" > "$AGENT_LOG" 2>&1 &
+    AGENT_PID=$!
+    while kill -0 "$AGENT_PID" 2>/dev/null && ! grep -q '^acked' "$AGENT_LOG"; do
+      sleep 0.1
+    done
+    grep -q '^acked' "$AGENT_LOG" || { cat "$AGENT_LOG" >&2; echo "FAIL: agent config not acked" >&2; exit 1; }
+  fi
+
   # bpftrace attaches after the workload starts (it needs the PID), so
   # early calls are missed; checks compare with <=. It exits with the target.
   bpftrace -p "$TEST_PID" -e "$BT_PROG" "$expected" > "$BT_LOG" 2>&1 || true
   wait "$TEST_PID" 2>/dev/null || true
   TEST_PID=""
+  [ -n "${AGENT_PID:-}" ] && { wait "$AGENT_PID" 2>/dev/null || true; AGENT_PID=""; }
 
   grep -E "^Sync calls:" "$TEST_LOG" || true
   grep -E "^@" "$BT_LOG" || true
@@ -125,13 +140,13 @@ check_expr "sub-threshold calls sampled ($EV of $CALLS)" "[ $EV -gt 0 ] && [ $EV
 check_expr "sub-threshold weight == T" \
   "[ $(val bad_weight 131) -eq 0 ] && [ $(val bad_weight -126) -eq 0 ]"
 
-# --- Phase 3: off by default ---
-run_phase off "" 0 ""
+# --- Phase 3: off without an agent, even with the retired variable set ---
+PARCAGPU_BLOCKING_CALLS=1 run_phase off "" 0 ""
 OFF_EV=$({ grep -E "^@events\[" "$BT_LOG" || true; } | awk '{ s += $2 } END { print s + 0 }')
 # cbid 131 (runtime cudaStreamSynchronize) is enabled only by the blocking list.
 OFF_EN=$(grep -c "cuptiEnableCallback(enable=1, domain=2, cbid=131)" "$TEST_LOG" || true)
-check_expr "no events without PARCAGPU_BLOCKING_CALLS ($OFF_EV)" "[ $OFF_EV -eq 0 ]"
-check_expr "blocking callbacks not enabled without PARCAGPU_BLOCKING_CALLS" "[ $OFF_EN -eq 0 ]"
+check_expr "no events without an agent ($OFF_EV)" "[ $OFF_EV -eq 0 ]"
+check_expr "blocking callbacks not enabled without an agent" "[ $OFF_EN -eq 0 ]"
 
 if $PASS; then
   echo; echo "=== ALL CHECKS PASSED ==="
