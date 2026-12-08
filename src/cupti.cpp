@@ -57,6 +57,9 @@ CUptiResult activityGetNumDroppedRecords(CUcontext, uint32_t, size_t *);
 DEFINE_DISPATCH(ExternLibCupti, activityGetNumDroppedRecords,
                 cuptiActivityGetNumDroppedRecords, CUcontext, uint32_t,
                 size_t *)
+template <bool C> CUptiResult activityEnableLatencyTimestamps(uint8_t);
+DEFINE_DISPATCH(ExternLibCupti, activityEnableLatencyTimestamps,
+                cuptiActivityEnableLatencyTimestamps, uint8_t)
 } // namespace proton::cupti
 
 namespace parcagpu {
@@ -971,8 +974,10 @@ public:
     }
     kernelActivityEnabled = result == CUPTI_SUCCESS;
     kernel_stats::setActivityEnabled(kernelActivityEnabled);
-    if (kernelActivityEnabled)
+    if (kernelActivityEnabled) {
       setFlushPeriod();
+      syncLatencyTimestamps();
+    }
 
     parcagpu::agentCtlStart(applyAgentConfig);
 
@@ -1060,6 +1065,9 @@ private:
   std::atomic<bool> initialized{false};
   bool pcSamplingEnabled = false;
   bool kernelActivityEnabled = false; // CONCURRENT_KERNEL activity
+  // Whether CUPTI collects queued/submitted (syncLatencyTimestamps).
+  std::atomic<bool> latencyTimestampsOn{false};
+  std::mutex latencyTimestampsMutex;
 
   // One record saying what parcagpu does in this process, so an agent log
   // shows it for every process it attaches to (replayed on attach).
@@ -1135,9 +1143,52 @@ private:
       PCTransition transition;
       done = CuptiProfiler::instance().pcSampling.applyAgentConfig(commit);
     }
-    if (done)
+    if (done) {
       syncBlockingCallbacks();
+      syncLatencyTimestamps();
+    }
     return done;
+  }
+
+  // Kernel activity records carry `queued` (the launch was written to the
+  // command buffer) and `submitted` (the GPU reached it) next
+  // to `start` and `end`, so a reader can tell how long a kernel waited
+  // before it ran. CUPTI leaves both at 0 unless asked, and asking costs
+  // about 1 us of CPU per eager launch (31% of a single thread's launch rate
+  // on a GB10), with or without a consumer: so on only while the agent sets
+  // PARCAGPU_FEATURE_LATENCY_TIMESTAMPS. No environment variable.
+  // CUPTI's documentation asks for the setting before CUDA initializes, but
+  // CUPTI 13 applies a change at any time, both ways, to the launches that
+  // follow. Best effort: Dispatch throws if this libcupti lacks the symbol.
+  static void syncLatencyTimestamps() {
+    CuptiProfiler &p = instance();
+    if (!p.kernelActivityEnabled)
+      return;
+    const bool want =
+        parcagpu::agentCtlFeature(PARCAGPU_FEATURE_LATENCY_TIMESTAMPS, false);
+    if (p.latencyTimestampsOn.load(std::memory_order_acquire) == want)
+      return;
+    std::lock_guard<std::mutex> lock(p.latencyTimestampsMutex);
+    if (p.latencyTimestampsOn.load(std::memory_order_relaxed) == want)
+      return;
+    try {
+      if (auto r = proton::cupti::activityEnableLatencyTimestamps<false>(
+              want ? 1 : 0);
+          r != CUPTI_SUCCESS) {
+        PLOG_WARN(r, kLogComponent,
+                  "cuptiActivityEnableLatencyTimestamps(%d) failed: %s (%d)",
+                  want ? 1 : 0, cuptiResultName(r), r);
+        return;
+      }
+    } catch (const std::exception &e) {
+      PLOG_DEBUG(kLogComponent,
+                 "cuptiActivityEnableLatencyTimestamps unavailable: %s",
+                 e.what());
+      return;
+    }
+    p.latencyTimestampsOn.store(want, std::memory_order_release);
+    PLOG_INFO(kLogComponent, "Kernel latency timestamps %s",
+              want ? "on" : "off");
   }
 
   static constexpr uint32_t kFlushPeriodMs = 1000;
