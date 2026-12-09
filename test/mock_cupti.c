@@ -680,3 +680,27 @@ CUptiResult cuptiActivityDisable(CUpti_ActivityKind kind) {
   (void)kind;
   return CUPTI_SUCCESS;
 }
+
+// CLOCK_MONOTONIC, the clock mock_cuda's events record, so event-timed
+// kernel records land at the times the launches happened.
+#include <time.h>
+CUptiResult cuptiGetTimestamp(uint64_t *timestamp) {
+  struct timespec ts;
+  if (!timestamp)
+    return CUPTI_ERROR_INVALID_PARAMETER;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  *timestamp = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+  return CUPTI_SUCCESS;
+}
+
+// Every stream is stream 7.
+CUptiResult cuptiGetStreamIdEx(CUcontext context, CUstream stream,
+                               uint8_t perThreadStream, uint32_t *streamId) {
+  (void)context;
+  (void)stream;
+  (void)perThreadStream;
+  if (!streamId)
+    return CUPTI_ERROR_INVALID_PARAMETER;
+  *streamId = 7;
+  return CUPTI_SUCCESS;
+}

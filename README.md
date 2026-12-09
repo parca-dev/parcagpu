@@ -110,6 +110,29 @@ another process samples, or whose setup failed, is reported unavailable. A
 configuration that fails validation is not acknowledged and has no effect. With
 no agent, or once the agent's lease expires, parcagpu runs on its environment.
 
+## Kernel timings
+
+parcagpu times the kernel launches that pass the rate limit in one of two ways:
+
+- **CUDA events (default).** A sampled launch gets a start event on its stream
+  at the launch call's entry and an end event at its exit. Only sampled
+  launches cost anything. A graph launch is timed as one record for the whole
+  graph (`graphId` 1, named after the launch API), not per kernel. `queued` is
+  the launch call's entry and `submitted` the start event (when the GPU reached
+  the launch). Times run a few microseconds early. No launch on a stream being
+  captured is timed, and parcagpu's driver calls can't invalidate another
+  thread's capture.
+- **CUPTI kernel activity**, while `kernel_stats` is on: the agent sets
+  `PARCAGPU_FEATURE_KERNEL_STATS` (or, with no agent, anything attaches to the
+  `kernel_stats` probe). CUPTI records every kernel, graph kernels included,
+  which `kernel_stats` counts exactly. It costs every launch: 20-26% of an
+  eager launch-bound workload and most of a graph-launch-bound one, against
+  5-13% with events. PC sampling holds activity off while a context has it
+  enabled, whatever `kernel_stats` wants.
+
+The startup log record says which one is in use, and an info record follows
+each switch.
+
 ## USDT probes
 
 Defined in `src/probes.d`, provider `parcagpu`. `cbid` is signed: negative for
@@ -119,8 +142,8 @@ the driver API, positive for the runtime API. Timestamps are
 | Probe | Arguments | Description |
 |---|---|---|
 | `cuda_correlation` | correlationId, cbid, name | A launch (kernel or graph), from the launching thread so the CPU stack is the caller's. Rate limited. |
-| `kernel_executed` | start, end, correlationId, deviceId, streamId, graphId, graphNodeId, name | Timing of a kernel whose launch passed the rate limit. |
-| `activity_batch` | ptrs, count | The same kernels as raw CUPTI activity records. |
+| `kernel_executed` | start, end, correlationId, deviceId, streamId, graphId, graphNodeId, name | Timing of a kernel whose launch passed the rate limit (see Kernel timings). |
+| `activity_batch` | ptrs, count | The same kernels as `CUpti_ActivityKernel5` records: CUPTI's own, or built from CUDA events. |
 | `kernel_stats` | header, entries, count | Exact kernel counts and summed durations per device, stream and kernel name, counted before rate limiting. Deltas, at most once a second and at exit; more than 256 entries split across firings. Under the agent, only with `PARCAGPU_FEATURE_KERNEL_STATS`. Layouts: `src/kernel_stats.h`, `ebpf/cupti_bpf.h`. |
 | `cuda_blocking_call` | startNs, endNs, cbid, deviceId, weightNs | A CUDA call that blocked the host thread: GPU waits (synchronize, sync memcpy, free, stream and event queries), device and pinned allocation, VMM map and unmap, module loading, graph instantiate, update and upload. Async enqueues are excluded. Fired inside the call. `deviceId` is `UINT32_MAX` if unknown; `weightNs` is the time the sample stands for (see `PARCAGPU_BLOCKING_THRESHOLD_US`). Agent only: on while the agent sets `PARCAGPU_FEATURE_BLOCKING_CALLS`. |
 | `pc_sample_batch` | records, count, deviceId | PC sampling records. |
@@ -289,6 +312,8 @@ src/
   agent_ctl.cpp       Control from parca-agent; schema in parcagpu_ctl.h
   procctl.h           Vendored procctl (process side)
   kernel_stats.cpp    kernel_stats probe
+  kernel_activity.cpp CUPTI kernel activity on/off (kernel_stats, PC sampling)
+  event_timing.cpp    Kernel timings from CUDA events
   device_info.cpp     device_info probe
   nvtx_*.cpp          NVTX injection and collector
   env_config.cpp      Environment variable checks

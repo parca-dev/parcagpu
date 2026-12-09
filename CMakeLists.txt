@@ -125,6 +125,8 @@ add_library(parcagpucupti SHARED
     src/correlation_filter.cpp
     src/device_info.cpp
     src/env_config.cpp
+    src/event_timing.cpp
+    src/kernel_activity.cpp
     src/kernel_stats.cpp
     src/log.cpp
     src/nvtx_collector.cpp
@@ -382,6 +384,8 @@ if(BUILD_TESTS)
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-blocking-mock.sh)
     parcagpu_test(log LABELS root
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-log.sh)
+    parcagpu_test(event-timing-mock LABELS root
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-event-timing-mock.sh)
     parcagpu_test(pc-mock LABELS root
         REQUIRES ${PARCAGPU_BPF_PARSER}
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-pc-mock.sh)
@@ -395,4 +399,6 @@ if(BUILD_TESTS)
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-pc-real.sh)
     parcagpu_test(graph-repro-real LABELS gpu root
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/graph-repro-real.sh)
+    parcagpu_test(capture-race-real LABELS gpu root
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/capture-race-real.sh)
 endif()

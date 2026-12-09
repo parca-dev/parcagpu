@@ -341,7 +341,27 @@ static void fire_cupti_callback(CUpti_CallbackDomain domain,
   if (!__mock_cupti_is_callback_enabled(domain, cbid)) {
     return;
   }
-  parcagpuCuptiCallback(NULL, domain, cbid, cbdata);
+  // Driver launches carry their parameters (the stream, for parcagpu's event
+  // timing), a return value at EXIT, and a kernel name.
+  static __thread cuLaunchKernel_params kernelParams;
+  static __thread cuGraphLaunch_params graphParams;
+  static __thread CUresult launchResult;
+  CUpti_CallbackData data = *cbdata;
+  if (domain == CUPTI_CB_DOMAIN_DRIVER_API &&
+      cbid == CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel) {
+    memset(&kernelParams, 0, sizeof(kernelParams));
+    data.functionParams = &kernelParams;
+    data.functionName = "cuLaunchKernel";
+    data.symbolName = "mock_kernel";
+  } else if (domain == CUPTI_CB_DOMAIN_DRIVER_API &&
+             cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch) {
+    memset(&graphParams, 0, sizeof(graphParams));
+    data.functionParams = &graphParams;
+    data.functionName = "cuGraphLaunch";
+  }
+  launchResult = CUDA_SUCCESS;
+  data.functionReturnValue = &launchResult;
+  parcagpuCuptiCallback(NULL, domain, cbid, &data);
 }
 
 //=============================================================================
