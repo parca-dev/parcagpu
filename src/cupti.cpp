@@ -1485,14 +1485,14 @@ private:
         case CUPTI_CBID_RESOURCE_CONTEXT_CREATED: {
           CUcontext ctx = resData->context;
           PLOG_DEBUG(kLogComponent, "Context created: %p", ctx);
-          // Under agent control a context is set up for PC sampling only once
-          // its device is granted (PCSampling::prepare), as on a GB10 the first
-          // process to enable it owns the GPU's sampler.
-          if (profiler.pcSampling.envSampling && !agentCtlConfig().active) {
-            // Inside the driver, with the new context not yet in use.
-            parcagpu::gate::Bypass bypass;
-            profiler.pcSampling.initialize(ctx, 0, 0);
-          }
+          // Not set up for PC sampling here: the first launch that may sample
+          // in it does that (PCSampling::prepare), before the launch. Here
+          // the driver holds its context lock, and cuptiPCSamplingEnable
+          // dlopens libnvperf_host, which takes the dynamic loader's lock: a
+          // thread inside dlopen whose constructor creates a context would
+          // deadlock against it. Under agent control a context is set up
+          // only once its device is granted, as on a GB10 the first process
+          // to enable it owns the GPU's sampler.
           break;
         }
         case CUPTI_CBID_RESOURCE_CONTEXT_DESTROY_STARTING: {
