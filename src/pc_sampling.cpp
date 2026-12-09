@@ -1315,6 +1315,10 @@ void PCSampling::loadModule(const char *cubin, size_t cubinSize,
     cubinCrcToCubinData[cubinCrc].second++;
     PLOG_DEBUG(kLogComponent, "Module 0x%lx loaded (refcount=%zu)", cubinCrc,
                cubinCrcToCubinData[cubinCrc].second);
+    std::lock_guard<std::mutex> lock(contextMutex);
+    for (auto &ref : loadedCubins)
+      if (ref.crc == cubinCrc)
+        ref.copies.push_back(cubin);
   } else {
     // New module — getCubinData after the contain() check so operator[]
     // doesn't auto-insert before we test.
@@ -1329,7 +1333,8 @@ void PCSampling::loadModule(const char *cubin, size_t cubinSize,
     fireCubinLoadedFile(cubinCrc, cubin, cubinSize, path.c_str());
     {
       std::lock_guard<std::mutex> lock(contextMutex);
-      loadedCubins.push_back({cubinCrc, cubin, cubinSize, emittedNs, path});
+      loadedCubins.push_back(
+          {cubinCrc, cubin, cubinSize, emittedNs, path, {cubin}});
     }
   }
 }
@@ -1345,6 +1350,19 @@ void PCSampling::unloadModule(const char *cubin, size_t cubinSize) {
     cubinCrcToCubinData[cubinCrc].second = count - 1;
     PLOG_DEBUG(kLogComponent, "Module 0x%lx unloaded (refcount=%zu)", cubinCrc,
                count - 1);
+    // The unloaded module's copy is freed: point at one still loaded.
+    std::lock_guard<std::mutex> lock(contextMutex);
+    for (auto &ref : loadedCubins) {
+      if (ref.crc != cubinCrc)
+        continue;
+      auto it = std::find(ref.copies.begin(), ref.copies.end(), cubin);
+      if (it != ref.copies.end())
+        ref.copies.erase(it);
+      if (!ref.copies.empty() && ref.data != ref.copies.front()) {
+        ref.data = ref.copies.front();
+        getCubinData(cubinCrc)->cubin = ref.data;
+      }
+    }
   } else {
     cubinCrcToCubinData.erase(cubinCrc);
     PLOG_DEBUG(kLogComponent, "Module 0x%lx unloaded (removed)", cubinCrc);
