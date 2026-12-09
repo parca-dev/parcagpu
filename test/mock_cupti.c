@@ -671,9 +671,28 @@ void __mock_cupti_fire_resource_callbacks(int num_contexts) {
     modData.cubinSize = sizeof(fake);
   }
   resData.resourceDescriptor = &modData;
+  // Inside cuModuleLoad, as the driver does for a module loaded from a file.
+  CUmodule module = NULL;
+  cuModuleLoad_params loadParams = {&module, "/proc/self/exe"};
+  CUpti_CallbackData loadCb;
+  memset(&loadCb, 0, sizeof(loadCb));
+  loadCb.functionParams = &loadParams;
+  loadCb.context = resData.context;
+  int loadEnabled = __mock_cupti_is_callback_enabled(
+      CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuModuleLoad);
+  loadCb.callbackSite = CUPTI_API_ENTER;
+  if (loadEnabled)
+    __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
+                                 CUPTI_CB_DOMAIN_DRIVER_API,
+                                 CUPTI_DRIVER_TRACE_CBID_cuModuleLoad, &loadCb);
   __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
                                CUPTI_CB_DOMAIN_RESOURCE,
                                CUPTI_CBID_RESOURCE_MODULE_LOADED, &resData);
+  loadCb.callbackSite = CUPTI_API_EXIT;
+  if (loadEnabled)
+    __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
+                                 CUPTI_CB_DOMAIN_DRIVER_API,
+                                 CUPTI_DRIVER_TRACE_CBID_cuModuleLoad, &loadCb);
 }
 
 CUptiResult cuptiActivityDisable(CUpti_ActivityKind kind) {

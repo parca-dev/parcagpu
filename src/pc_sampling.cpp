@@ -23,8 +23,8 @@ constexpr const char *kLogComponent = "pc_sampling";
 } // namespace
 
 // Proton's CUPTI dispatch table has no getter for PC sampling attributes;
-// declare one here (same macro, same lazily-dlopen'd libcupti) rather than
-// patching the submodule.
+// declare one here (same macro, same libcupti) rather than patching the
+// submodule.
 namespace proton::cupti {
 template <bool CheckSuccess>
 CUptiResult pcSamplingGetConfigurationAttribute(

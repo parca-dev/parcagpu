@@ -28,8 +28,7 @@ namespace {
 constexpr const char *kLogComponent = "agent_ctl";
 } // namespace
 
-// Driver calls Proton's dispatch table lacks, defined in device_info.cpp
-// (lazily dlsym'd from the already-loaded libcuda).
+// Driver calls Proton's dispatch table lacks, defined in device_info.cpp.
 namespace proton::cuda {
 template <bool CheckSuccess> CUresult deviceGetUuid(CUuuid *uuid, CUdevice dev);
 template <bool CheckSuccess> CUresult ctxPushCurrent(CUcontext ctx);
