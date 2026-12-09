@@ -3,6 +3,8 @@
 
 #include "correlation_filter.h"
 
+#include "coarse_clock.h"
+
 namespace parcagpu {
 
 //=============================================================================
@@ -10,23 +12,33 @@ namespace parcagpu {
 //=============================================================================
 
 void CorrelationFilter::insert(uint32_t correlation_id) {
+  const uint64_t now = coarseNowNs();
   std::lock_guard<std::mutex> lock(mutex_);
-  set_.insert(correlation_id);
+  map_.emplace(correlation_id, now);
 }
 
 bool CorrelationFilter::check_and_remove(uint32_t correlation_id) {
   std::lock_guard<std::mutex> lock(mutex_);
-  auto it = set_.find(correlation_id);
-  if (it != set_.end()) {
-    set_.erase(it);
-    return true;
+  return map_.erase(correlation_id) > 0;
+}
+
+void CorrelationFilter::expire() {
+  const uint64_t now = coarseNowNs();
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (now - last_expire_ns_ < 1'000'000'000ULL)
+    return;
+  last_expire_ns_ = now;
+  for (auto it = map_.begin(); it != map_.end();) {
+    if (now - it->second > kNeverSeenTimeoutNs)
+      it = map_.erase(it);
+    else
+      ++it;
   }
-  return false;
 }
 
 size_t CorrelationFilter::size() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return set_.size();
+  return map_.size();
 }
 
 //=============================================================================
