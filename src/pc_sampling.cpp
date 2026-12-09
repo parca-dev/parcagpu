@@ -11,11 +11,14 @@
 #include "probes.h"
 #include "profiling_access.h"
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 
 namespace {
@@ -695,6 +698,85 @@ void PCSampling::initialize(CUcontext context, uint32_t factor,
     loadedConfigs.push_back(cfg);
 }
 
+namespace {
+
+// How long a launch opening a window waits for its context to go idle.
+constexpr uint64_t kIdleWaitNs = 100'000'000ULL;
+
+// Waits for a context to go idle (cuCtxSynchronize, which has no timeout) on
+// a helper thread, so that the launching thread waits at most a bound. The
+// GPU may be busy with work that only finishes once this thread moves on:
+// an NCCL kernel whose peer process waits for this one on the CPU.
+class IdleWaiter {
+public:
+  // Starts the helper thread; once only.
+  void start() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (started_)
+      return;
+    started_ = true;
+    try {
+      std::thread([this] { run(); }).detach();
+      running_ = true;
+    } catch (...) {
+    }
+  }
+
+  // True if ctx went idle within timeoutNs. False if not, or at once while
+  // an earlier wait is still in progress.
+  bool wait(CUcontext ctx, uint64_t timeoutNs) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (pending_ || waiting_)
+      return false;
+    if (!running_) {
+      lock.unlock();
+      proton::cuda::ctxSynchronize<false>();
+      return true;
+    }
+    pending_ = ctx;
+    cv_.notify_all();
+    return cv_.wait_for(lock, std::chrono::nanoseconds(timeoutNs),
+                        [this] { return !pending_ && !waiting_; });
+  }
+
+private:
+  void run() {
+    InternalScope internal; // its driver calls aren't the application's
+    std::unique_lock<std::mutex> lock(mutex_);
+    for (;;) {
+      cv_.wait(lock, [this] { return pending_ != nullptr; });
+      CUcontext ctx = pending_;
+      pending_ = nullptr;
+      waiting_ = true;
+      lock.unlock();
+      if (agentCtlPushContext(ctx)) {
+        proton::cuda::ctxSynchronize<false>();
+        agentCtlPopContext();
+      }
+      lock.lock();
+      waiting_ = false;
+      cv_.notify_all();
+    }
+  }
+
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  CUcontext pending_ = nullptr; // a wait asked for, not yet taken
+  bool waiting_ = false;        // the helper is synchronizing
+  bool started_ = false;
+  bool running_ = false;
+};
+
+// Never destroyed: its thread may still wait on it at exit.
+IdleWaiter &idleWaiter() {
+  static IdleWaiter *w = new IdleWaiter;
+  return *w;
+}
+
+} // namespace
+
+void PCSampling::startIdleWaiter() { idleWaiter().start(); }
+
 bool PCSampling::start(CUcontext context, uint64_t gapNs, uint64_t windowNs) {
   // Refuse before anything else (see contextIds); checked again under the
   // lock below.
@@ -718,8 +800,15 @@ bool PCSampling::start(CUcontext context, uint64_t gapNs, uint64_t windowNs) {
       return false;
   }
   // CUPTI requires the GPU to be idle before starting PC sampling. Before
-  // closing the gate, so that only this thread waits for it.
-  proton::cuda::ctxSynchronize<false>();
+  // closing the gate, so that only this thread waits for it, and for a
+  // bounded time: work that waits for another process may not finish until
+  // this thread goes on. Then no window this time.
+  if (!idleWaiter().wait(context, kIdleWaitNs)) {
+    PLOG_DEBUG(kLogComponent,
+               "PC sampling: ctx=%p not idle within %lu ms; no window", context,
+               (unsigned long)(kIdleWaitNs / 1'000'000));
+    return false;
+  }
   gate::Closed gate;
   if (!gate.ok())
     return false;
