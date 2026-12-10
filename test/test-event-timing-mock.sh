@@ -66,6 +66,13 @@ val() {
 # The probes every phase attaches; $1 adds kernel_stats. Counts run from 2 s to 4 s
 # after BEGIN: every probe attached, kernel activity caught up with them, and
 # none detached yet (bpftrace detaches them one by one when it exits).
+# bpftrace reads USDT arguments past arg5 only on some architectures (x86_64
+# stops at arg5), so the name check (arg7) runs where it can.
+NAME_CHECK=""
+if [ "$(uname -m)" = aarch64 ]; then
+  NAME_CHECK='
+  if (arg4 == 7 && str(arg7) == "mock_kernel") { @ev_named = count(); }'
+fi
 bt_prog() {
   local on='/@t0 && nsecs > @t0 + 2000000000 && nsecs < @t0 + 4000000000/'
   local prog='
@@ -76,8 +83,7 @@ usdt:'"$LIB"':parcagpu:kernel_executed '"$on"' {
   if (arg4 == 7) { @ev = count(); }
   if (arg4 == 1) { @act = count(); }
   if (arg1 < arg0) { @backwards = count(); }
-  if (arg4 == 7 && str(arg7) == "mock_kernel") { @ev_named = count(); }
-  if (arg4 == 7 && str(arg7) == "cuGraphLaunch") { @ev_graph = count(); }
+  if (arg4 == 7 && arg5 == 1) { @ev_graph = count(); }'"$NAME_CHECK"'
 }
 usdt:'"$LIB"':parcagpu:activity_batch '"$on"' { @batch = count(); }'
   if [ "${1:-}" = stats ]; then
@@ -134,8 +140,10 @@ check_expr "every reported launch timed (kernel_executed = cuda_correlation, ±3
   "[ $(( $(val kexec "$B") - $(val corr "$B") )) -ge -3 ] && [ $(( $(val kexec "$B") - $(val corr "$B") )) -le 3 ]"
 check_expr "activity_batch fired per timed launch (±3)" \
   "[ $(( $(val batch "$B") - $(val kexec "$B") )) -ge -3 ] && [ $(( $(val batch "$B") - $(val kexec "$B") )) -le 3 ]"
-check_expr "kernel launches named after the kernel" "[ $(val ev_named "$B") -gt 0 ]"
-check_expr "graph launches timed as one record" "[ $(val ev_graph "$B") -gt 0 ]"
+if [ -n "$NAME_CHECK" ]; then
+  check_expr "kernel launches named after the kernel" "[ $(val ev_named "$B") -gt 0 ]"
+fi
+check_expr "graph launches timed as one record (graphId 1)" "[ $(val ev_graph "$B") -gt 0 ]"
 check_expr "no record ends before it starts" "[ $(val backwards "$B") -eq 0 ]"
 check_expr "startup log says timings come from CUDA events" \
   "grep -q 'kernel timings from CUDA events' '$WORK/events.err'"
