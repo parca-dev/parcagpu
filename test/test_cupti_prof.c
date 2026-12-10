@@ -334,6 +334,11 @@ extern void __mock_pc_enqueue_correlation(uint32_t correlation_id);
 extern int __mock_cupti_is_callback_enabled(CUpti_CallbackDomain domain,
                                             CUpti_CallbackId cbid);
 
+// The one executable graph every simulated graph launch runs, made by
+// simulate_graph_capture.
+#define MOCK_GRAPH (CUgraph)(uintptr_t) 0x6000
+#define MOCK_GRAPH_EXEC (CUgraphExec)(uintptr_t) 0x7000
+
 // Dispatch to the shim only if subscribed, mirroring real CUPTI gating.
 static void fire_cupti_callback(CUpti_CallbackDomain domain,
                                 CUpti_CallbackId cbid,
@@ -341,7 +346,33 @@ static void fire_cupti_callback(CUpti_CallbackDomain domain,
   if (!__mock_cupti_is_callback_enabled(domain, cbid)) {
     return;
   }
-  parcagpuCuptiCallback(NULL, domain, cbid, cbdata);
+  // Driver launches carry their parameters (the stream, for parcagpu's event
+  // timing), a return value at EXIT, and a kernel name.
+  static __thread cuLaunchKernel_params kernelParams;
+  static __thread cuGraphLaunch_params graphParams;
+  static __thread CUresult launchResult;
+  CUpti_CallbackData data = *cbdata;
+  if (domain == CUPTI_CB_DOMAIN_DRIVER_API &&
+      cbid == CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel) {
+    memset(&kernelParams, 0, sizeof(kernelParams));
+    data.functionParams = &kernelParams;
+    data.functionName = "cuLaunchKernel";
+    data.symbolName = "mock_kernel";
+  } else if (domain == CUPTI_CB_DOMAIN_DRIVER_API &&
+             cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch) {
+    memset(&graphParams, 0, sizeof(graphParams));
+    graphParams.hGraph = MOCK_GRAPH_EXEC;
+    data.functionParams = &graphParams;
+    data.functionName = "cuGraphLaunch";
+  }
+  // simulate_graph_capture's launches and capture end.
+  if (cbdata->functionParams)
+    data.functionParams = cbdata->functionParams;
+  if (cbdata->symbolName)
+    data.symbolName = cbdata->symbolName;
+  launchResult = CUDA_SUCCESS;
+  data.functionReturnValue = &launchResult;
+  parcagpuCuptiCallback(NULL, domain, cbid, &data);
 }
 
 //=============================================================================
@@ -683,6 +714,72 @@ void simulate_driver_kernel_launch(uint32_t correlationId,
       enqueue_launched_kernel(correlationId);
     }
     __mock_pc_enqueue_correlation(correlationId);
+  }
+}
+
+// Captures a graph the way the CUDA runtime does (begin capture, kernel
+// launches, end capture), then instantiates it: 3 mock_gemm launches of 512
+// threads and 2 mock_norm of 32, so parcagpu names it "graph[5] 3x
+// mock_gemm".
+static void simulate_graph_capture(void) {
+  static const struct {
+    const char *name;
+    unsigned grid, block;
+  } launches[] = {{"mock_norm", 1, 32},
+                  {"mock_gemm", 4, 128},
+                  {"mock_gemm", 4, 128},
+                  {"mock_norm", 1, 32},
+                  {"mock_gemm", 4, 128}};
+  CUpti_CallbackData cb;
+  memset(&cb, 0, sizeof(cb));
+  cb.context = (CUcontext)(uintptr_t)1;
+  const CUpti_CallbackId begin =
+      CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture_v2;
+  cb.callbackSite = CUPTI_API_ENTER;
+  fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API, begin, &cb);
+  cb.callbackSite = CUPTI_API_EXIT;
+  fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API, begin, &cb);
+  for (size_t i = 0; i < sizeof(launches) / sizeof(launches[0]); i++) {
+    cuLaunchKernel_params k;
+    memset(&k, 0, sizeof(k));
+    k.gridDimX = launches[i].grid;
+    k.gridDimY = k.gridDimZ = 1;
+    k.blockDimX = launches[i].block;
+    k.blockDimY = k.blockDimZ = 1;
+    cb.functionParams = &k;
+    cb.symbolName = launches[i].name;
+    cb.correlationId = 1000000 + (uint32_t)i;
+    cb.callbackSite = CUPTI_API_ENTER;
+    fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API,
+                        CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel, &cb);
+    cb.callbackSite = CUPTI_API_EXIT;
+    fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API,
+                        CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel, &cb);
+  }
+  CUgraph graph = MOCK_GRAPH;
+  cuStreamEndCapture_params end = {NULL, &graph};
+  cb.functionParams = &end;
+  cb.symbolName = NULL;
+  cb.correlationId = 0;
+  cb.callbackSite = CUPTI_API_ENTER;
+  fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API,
+                      CUPTI_DRIVER_TRACE_CBID_cuStreamEndCapture, &cb);
+  cb.callbackSite = CUPTI_API_EXIT;
+  fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API,
+                      CUPTI_DRIVER_TRACE_CBID_cuStreamEndCapture, &cb);
+  if (__mock_cupti_is_callback_enabled(CUPTI_CB_DOMAIN_RESOURCE,
+                                       CUPTI_CBID_RESOURCE_GRAPHEXEC_CREATED)) {
+    CUpti_GraphData g;
+    memset(&g, 0, sizeof(g));
+    g.graph = MOCK_GRAPH;
+    g.graphExec = MOCK_GRAPH_EXEC;
+    CUpti_ResourceData res;
+    memset(&res, 0, sizeof(res));
+    res.context = (CUcontext)(uintptr_t)1;
+    res.resourceDescriptor = &g;
+    parcagpuCuptiCallback(NULL, CUPTI_CB_DOMAIN_RESOURCE,
+                          CUPTI_CBID_RESOURCE_GRAPHEXEC_CREATED,
+                          (const CUpti_CallbackData *)(const void *)&res);
   }
 }
 
@@ -1126,6 +1223,8 @@ int main(int argc, char **argv) {
   if (fireResourceCbs) {
     fireResourceCbs(config.num_gpus);
   }
+  if (config.graph_rate > 0)
+    simulate_graph_capture();
 
   // Load kernel names if specified
   KernelNameList *kernel_names = NULL;

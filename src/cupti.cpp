@@ -29,6 +29,9 @@
 #include "correlation_filter.h"
 #include "device_info.h"
 #include "env_config.h"
+#include "event_timing.h"
+#include "graph_names.h"
+#include "kernel_activity.h"
 #include "kernel_stats.h"
 #include "log.h"
 #include "machine_gpus.h"
@@ -46,9 +49,6 @@ constexpr const char *kLogComponent = "cupti";
 // Proton's CUPTI dispatch table lacks these.
 #include "Driver/Dispatch.h"
 namespace proton::cupti {
-template <bool C> CUptiResult activityFlushPeriod(uint32_t);
-DEFINE_DISPATCH(ExternLibCupti, activityFlushPeriod, cuptiActivityFlushPeriod,
-                uint32_t)
 template <bool C> CUptiResult getResultString(CUptiResult, const char **);
 DEFINE_DISPATCH(ExternLibCupti, getResultString, cuptiGetResultString,
                 CUptiResult, const char **)
@@ -210,11 +210,33 @@ static bool isBeginCapture(CUpti_CallbackId cbid) {
   case CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture_ptsz:
   case CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture_v2:
   case CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture_v2_ptsz:
+  case CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCaptureToGraph:
+  case CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCaptureToGraph_ptsz:
     return true;
   default:
     return false;
   }
 }
+
+// Every cbid that begins or ends a capture, for the subscription.
+static constexpr CUpti_CallbackId kCaptureCbids[] = {
+    CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture,
+    CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture_ptsz,
+    CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture_v2,
+    CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture_v2_ptsz,
+    CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCaptureToGraph,
+    CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCaptureToGraph_ptsz,
+    CUPTI_DRIVER_TRACE_CBID_cuStreamEndCapture,
+    CUPTI_DRIVER_TRACE_CBID_cuStreamEndCapture_ptsz,
+};
+
+// The graph resource callbacks graph_names follows.
+static constexpr CUpti_CallbackId kGraphNameCbids[] = {
+    CUPTI_CBID_RESOURCE_GRAPH_CLONED,
+    CUPTI_CBID_RESOURCE_GRAPH_DESTROY_STARTING,
+    CUPTI_CBID_RESOURCE_GRAPHEXEC_CREATED,
+    CUPTI_CBID_RESOURCE_GRAPHEXEC_DESTROY_STARTING,
+};
 
 static void trackStreamCapture(CUpti_CallbackId cbid,
                                const CUpti_CallbackData *cbdata) {
@@ -223,10 +245,13 @@ static void trackStreamCapture(CUpti_CallbackId cbid,
   case CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture_ptsz:
   case CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture_v2:
   case CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture_v2_ptsz:
+  case CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCaptureToGraph:
+  case CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCaptureToGraph_ptsz:
     // Counted at ENTER (beforeCapture); uncount one that didn't begin.
     if (*static_cast<const CUresult *>(cbdata->functionReturnValue) !=
         CUDA_SUCCESS)
       g_streamCaptures.fetch_sub(1);
+    graph_names::captureBegan(cbdata);
     break;
   case CUPTI_DRIVER_TRACE_CBID_cuStreamEndCapture:
   case CUPTI_DRIVER_TRACE_CBID_cuStreamEndCapture_ptsz: {
@@ -234,6 +259,7 @@ static void trackStreamCapture(CUpti_CallbackId cbid,
     int n = g_streamCaptures.load();
     while (n > 0 && !g_streamCaptures.compare_exchange_weak(n, n - 1))
       ;
+    graph_names::captureEnded(cbdata);
     break;
   }
   default:
@@ -925,6 +951,21 @@ public:
         1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API,
         CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz);
 
+    // Stream captures, always counted (g_streamCaptures): event timing must
+    // never record into a capture, PC sampling never change state during
+    // one. Under PC sampling the whole driver domain is on anyway.
+    for (CUpti_CallbackId cbid : kCaptureCbids)
+      proton::cupti::enableCallback<false>(1, subscriber,
+                                           CUPTI_CB_DOMAIN_DRIVER_API, cbid);
+    // Event timing caches events and a stream per context.
+    proton::cupti::enableCallback<true>(
+        1, subscriber, CUPTI_CB_DOMAIN_RESOURCE,
+        CUPTI_CBID_RESOURCE_CONTEXT_DESTROY_STARTING);
+    // Graph names for event-timed graph launches (graph_names.h).
+    for (CUpti_CallbackId cbid : kGraphNameCbids)
+      proton::cupti::enableCallback<false>(1, subscriber,
+                                           CUPTI_CB_DOMAIN_RESOURCE, cbid);
+
     // Blocking-class callbacks for the cuda_blocking_call probe, once the
     // agent turns them on (never without an agent).
     syncBlockingCallbacks();
@@ -958,21 +999,9 @@ public:
       return false;
     }
 
-    // Enable kernel activity recording
-    result = proton::cupti::activityEnable<false>(
-        CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL);
-    if (result != CUPTI_SUCCESS) {
-      PLOG_ERROR(result, kLogComponent,
-                 "cuptiActivityEnable(CONCURRENT_KERNEL) failed: %s (%d); no "
-                 "kernel timings from this process",
-                 cuptiResultName(result), result);
-    } else {
-      PLOG_DEBUG(kLogComponent, "Enabled CONCURRENT_KERNEL activity");
-    }
-    kernelActivityEnabled = result == CUPTI_SUCCESS;
-    kernel_stats::setActivityEnabled(kernelActivityEnabled);
-    if (kernelActivityEnabled)
-      setFlushPeriod();
+    // Kernel activity only while kernel_stats is wanted (kernel_activity.h);
+    // until then sampled launches are timed with CUDA events.
+    kernel_activity::setAvailable();
 
     parcagpu::agentCtlStart(applyAgentConfig);
 
@@ -1007,6 +1036,16 @@ public:
       proton::cupti::enableCallback<false>(
           0, subscriber, CUPTI_CB_DOMAIN_DRIVER_API,
           CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz);
+      // Mirror the capture and context-destroy callbacks enabled in init().
+      for (CUpti_CallbackId cbid : kCaptureCbids)
+        proton::cupti::enableCallback<false>(0, subscriber,
+                                             CUPTI_CB_DOMAIN_DRIVER_API, cbid);
+      proton::cupti::enableCallback<false>(
+          0, subscriber, CUPTI_CB_DOMAIN_RESOURCE,
+          CUPTI_CBID_RESOURCE_CONTEXT_DESTROY_STARTING);
+      for (CUpti_CallbackId cbid : kGraphNameCbids)
+        proton::cupti::enableCallback<false>(0, subscriber,
+                                             CUPTI_CB_DOMAIN_RESOURCE, cbid);
       // Mirror the blocking callbacks enabled by syncBlockingCallbacks().
       if (blockingCallbacksOn.load(std::memory_order_acquire)) {
         for (const auto &cb : kBlockingCallbacks)
@@ -1038,6 +1077,8 @@ public:
     }
     // The forced flush ran completeBuffer for the last records; report them.
     kernel_stats::maybeEmit(/*force=*/true);
+    // Event-timed launches that have completed by now.
+    event_timing::reap();
 
     if (auto r = proton::cupti::activityDisable<false>(
             CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL);
@@ -1059,7 +1100,6 @@ public:
 private:
   std::atomic<bool> initialized{false};
   bool pcSamplingEnabled = false;
-  bool kernelActivityEnabled = false; // CONCURRENT_KERNEL activity
 
   // One record saying what parcagpu does in this process, so an agent log
   // shows it for every process it attaches to (replayed on attach).
@@ -1070,11 +1110,13 @@ private:
     proton::cupti::getVersion<false>(&cupti);
     PLOG_INFO(kLogComponent,
               "parcagpu %s active: CUDA driver %d.%d.%d, CUPTI v%u (headers "
-              "API %d), kernel activity %s, PC sampling %s, launch rate "
+              "API %d), kernel timings from %s, PC sampling %s, launch rate "
               "limit %.1f/s, graph %.1f/s per thread, agent control %s",
               parcagpu::buildVersion(), driver / 1000, (driver % 1000) / 10,
               driver % 10, cupti, CUPTI_API_VERSION,
-              kernelActivityEnabled ? "on" : "off",
+              kernel_activity::on() ? "CUPTI kernel activity"
+                                    : "CUDA events (kernel activity while "
+                                      "kernel_stats is on)",
               !pcSamplingEnabled       ? "off"
               : pcSampling.envSampling ? "on (environment)"
                                        : "available to the agent",
@@ -1135,35 +1177,11 @@ private:
       PCTransition transition;
       done = CuptiProfiler::instance().pcSampling.applyAgentConfig(commit);
     }
-    if (done)
+    if (done) {
       syncBlockingCallbacks();
-    return done;
-  }
-
-  static constexpr uint32_t kFlushPeriodMs = 1000;
-
-  // Have CUPTI's worker hand back partly filled activity buffers every
-  // second for as long as kernel activity is on, whatever the agent sets.
-  // kernel_stats (and kernel_executed) stay current on workloads that launch
-  // too few kernels to fill a buffer, and CUDA graph launches stay fast:
-  // with CUPTI's default period of 0, each graph launch gets slower the
-  // longer the process runs (tens of ms per launch within minutes, worse on
-  // a context that had PC sampling enabled). Best effort: Dispatch throws if
-  // this libcupti lacks the symbol.
-  static void setFlushPeriod() {
-    try {
-      if (auto r = proton::cupti::activityFlushPeriod<false>(kFlushPeriodMs);
-          r != CUPTI_SUCCESS) {
-        PLOG_WARN(r, kLogComponent,
-                  "cuptiActivityFlushPeriod(%u) failed: %s (%d)",
-                  kFlushPeriodMs, cuptiResultName(r), r);
-        return;
-      }
-      PLOG_DEBUG(kLogComponent, "activityFlushPeriod(%u)", kFlushPeriodMs);
-    } catch (const std::exception &e) {
-      PLOG_DEBUG(kLogComponent, "activityFlushPeriod unavailable: %s",
-                 e.what());
+      kernel_activity::sync(); // the kernel_stats bit may have changed
     }
+    return done;
   }
 
   // A stream capture is beginning on this thread (its BeginCapture ENTER,
@@ -1400,6 +1418,7 @@ private:
     if (profiler.pcSamplingEnabled)
       profiler.pcSampling.emitMetadata();
     device_info::emit();
+    kernel_activity::sync(); // a kernel_stats consumer may have come or gone
     kernel_stats::logStateChange();
     log::poll();
   }
@@ -1449,6 +1468,27 @@ private:
         if (cbid == CUPTI_CBID_RESOURCE_CONTEXT_CREATED) {
           device_info::onContextCreated(resData->context);
           parcagpu::agentCtlAddContext(resData->context);
+        }
+        if (cbid == CUPTI_CBID_RESOURCE_CONTEXT_DESTROY_STARTING)
+          event_timing::contextDestroying(resData->context);
+        if (const auto *g = static_cast<const CUpti_GraphData *>(
+                resData->resourceDescriptor)) {
+          switch (cbid) {
+          case CUPTI_CBID_RESOURCE_GRAPH_CLONED:
+            graph_names::graphCloned(g->originalGraph, g->graph);
+            break;
+          case CUPTI_CBID_RESOURCE_GRAPH_DESTROY_STARTING:
+            graph_names::graphDestroying(g->graph);
+            break;
+          case CUPTI_CBID_RESOURCE_GRAPHEXEC_CREATED:
+            graph_names::execCreated(g->graph, g->graphExec);
+            break;
+          case CUPTI_CBID_RESOURCE_GRAPHEXEC_DESTROY_STARTING:
+            graph_names::execDestroying(g->graphExec);
+            break;
+          default:
+            break;
+          }
         }
 
         // The rest is for PC sampling (only if enabled)
@@ -1597,6 +1637,22 @@ private:
               }
             }
           }
+          // With kernel activity off, time a launch the rate limiter samples
+          // with CUDA events: start event now, end event at the driver EXIT.
+          // Not while its context PC samples (every launch is reported then,
+          // untimed) nor during any stream capture.
+          if (isKernelLaunchCb && !kernel_activity::on() &&
+              PARCAGPU_CUDA_CORRELATION_ENABLED() &&
+              g_streamCaptures.load(std::memory_order_relaxed) == 0 &&
+              !profiler.pcSampling.isSampling(cbdata->context)) {
+            applyRateLimits();
+            TokenBucket &limiter = proton::isGraphLaunch(cbid)
+                                       ? graphCallbackLimiter
+                                       : callbackLimiter;
+            if (limiter.tryAcquire())
+              event_timing::begin(cbdata, cbid,
+                                  blockingDeviceId(cbdata->context));
+          }
           if (housekeepingDue())
             housekeeping(profiler);
           return;
@@ -1605,6 +1661,15 @@ private:
         // Process on EXIT to avoid adding latency to GPU launch
         if (cbdata->callbackSite != CUPTI_API_EXIT) {
           return;
+        }
+
+        if (isKernelLaunchCb) {
+          // symbolName is only valid for kernel launches, not graph ones.
+          if (!proton::isGraphLaunch(cbid))
+            graph_names::launched(cbdata, cbid);
+          event_timing::end(cbdata);
+          if (g_streamCaptures.load(std::memory_order_relaxed) == 0)
+            event_timing::reap();
         }
 
         // Take the blocking-call end time before the PC-sampling drain below.
@@ -1698,7 +1763,15 @@ private:
         // launch's context is PC sampling, whichever thread opened the window:
         // every kernel needs its correlation callback to match PC samples to
         // CPU stacks on the agent side.
-        if (!profiler.pcSampling.isSampling(cbdata->context)) {
+        // Without kernel activity, report exactly the launches that were
+        // event-timed (sampled at their ENTER); no records to match later.
+        const bool eventTimed =
+            !kernel_activity::on() &&
+            !profiler.pcSampling.isSampling(cbdata->context);
+        if (eventTimed) {
+          if (!event_timing::takeTimed(correlationId))
+            return;
+        } else if (!profiler.pcSampling.isSampling(cbdata->context)) {
           applyRateLimits();
           TokenBucket &limiter =
               isGraphLaunch ? graphCallbackLimiter : callbackLimiter;
@@ -1711,10 +1784,14 @@ private:
           }
         }
 
-        profiler.outstandingEvents++;
+        if (!eventTimed)
+          profiler.outstandingEvents++;
         // Emit USDT probe with signed cbid (negative for driver, positive for
         // runtime)
         PARCAGPU_CUDA_CORRELATION(correlationId, signedCbid, name);
+
+        if (eventTimed)
+          return;
 
         // Insert into correlation filter so we can match kernel activities
         // later

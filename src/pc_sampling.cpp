@@ -5,6 +5,7 @@
 #include "Driver/GPU/CudaApi.h"
 #include "Driver/GPU/CuptiApi.h"
 #include "agent_ctl.h"
+#include "kernel_activity.h"
 #include "log.h"
 #include "parcagpu_ctl.h"
 #include "pc_gate.h"
@@ -1287,23 +1288,19 @@ bool PCSampling::finalize(CUcontext context) {
 // minutes, and still several percent after that: CUPTI's activity worker
 // saturates a core and stops delivering buffers. With activity off while PC
 // sampling is enabled, throughput stays within ~1% of PC sampling off. So
-// kernel activity (kernel_executed, kernel_stats, activity_batch) pauses for
-// the process from the first context set up for PC sampling until the last
-// one is finalized. Called with contextMutex held.
+// kernel activity (kernel_stats, and kernel timings from CUPTI records)
+// pauses for the process from the first context set up for PC sampling until
+// the last one is finalized; kernel timings come from CUDA events meanwhile.
+// Called with contextMutex held.
 void PCSampling::holdKernelActivity() {
-  if (kernelActivityHolds++ > 0)
-    return;
-  auto r = proton::cupti::activityDisable<false>(
-      CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL);
-  PLOG_DEBUG(kLogComponent, "PC sampling: kernel activity off (%d)", (int)r);
+  if (kernelActivityHolds++ == 0)
+    kernel_activity::hold();
 }
 
 void PCSampling::releaseKernelActivity() {
   if (kernelActivityHolds == 0 || --kernelActivityHolds > 0)
     return;
-  auto r = proton::cupti::activityEnable<false>(
-      CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL);
-  PLOG_DEBUG(kLogComponent, "PC sampling: kernel activity on (%d)", (int)r);
+  kernel_activity::release();
 }
 
 void PCSampling::loadModule(const char *cubin, size_t cubinSize,
