@@ -778,7 +778,8 @@ static void simulate_graph_capture(void) {
     res.context = (CUcontext)(uintptr_t)1;
     res.resourceDescriptor = &g;
     parcagpuCuptiCallback(NULL, CUPTI_CB_DOMAIN_RESOURCE,
-                          CUPTI_CBID_RESOURCE_GRAPHEXEC_CREATED, &res);
+                          CUPTI_CBID_RESOURCE_GRAPHEXEC_CREATED,
+                          (const CUpti_CallbackData *)(const void *)&res);
   }
 }
 
