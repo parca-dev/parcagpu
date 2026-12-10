@@ -777,6 +777,24 @@ IdleWaiter &idleWaiter() {
 
 void PCSampling::startIdleWaiter() { idleWaiter().start(); }
 
+namespace {
+
+// Disabling PC sampling on a context (cuptiPCSamplingDisable) waits for its
+// GPU work to finish, with no timeout, as starting it does. Work that waits
+// for another process (an NCCL kernel whose peer waits for this one on the
+// CPU) may not finish until this thread goes on, so wait for idle the same
+// bounded way first; false: not now, the caller retries later.
+bool idleForDisable(CUcontext ctx) {
+  if (idleWaiter().wait(ctx, kIdleWaitNs))
+    return true;
+  PLOG_DEBUG(kLogComponent,
+             "PC sampling: ctx=%p not idle within %lu ms; disable later", ctx,
+             (unsigned long)(kIdleWaitNs / 1'000'000));
+  return false;
+}
+
+} // namespace
+
 bool PCSampling::start(CUcontext context, uint64_t gapNs, uint64_t windowNs) {
   // Refuse before anything else (see contextIds); checked again under the
   // lock below.
@@ -920,6 +938,10 @@ void PCSampling::prepare(CUcontext context, uint32_t factor,
     return; // the next launch retries
   if (!agentCtlAllows(context, envSampling) || (captureFree && !captureFree()))
     return; // revoked since the caller checked (as above), or capturing
+  // With the gate closed, so that no launch queues work between the idle
+  // wait and the disable in finalize().
+  if (contextInitialized.contain(contextId) && !idleForDisable(context))
+    return; // the next launch retries
   if (rearm) {
     contextRearmGen[contextId] = gen;
     contextUnavailable.erase(contextId);
@@ -964,6 +986,12 @@ bool PCSampling::applyAgentConfig(const std::function<void()> &commit) {
     if (pushed)
       agentCtlPopContext();
   }
+  // With the gate closed, no launch can queue work between the idle wait and
+  // the disable. Committed but not done if one isn't idle: later polls apply
+  // it again (agent_ctl.h).
+  for (CUcontext ctx : enabled)
+    if (!idleForDisable(ctx))
+      return false;
   // Then let go of PC sampling on them altogether.
   for (CUcontext ctx : enabled) {
     bool pushed = agentCtlPushContext(ctx);
