@@ -102,13 +102,23 @@ run() {
     sleep 0.1
   done
   sleep 1
+  local alive=yes
+  kill -0 "$TEST_PID" 2>/dev/null || alive=no
   timeout -s INT 6 bpftrace -p "$TEST_PID" -e "$(bt_prog "$stats")" \
     > "$WORK/$phase.bt" 2>&1 || true
   kill "$TEST_PID" 2>/dev/null || true
-  wait "$TEST_PID" 2>/dev/null || true
+  local rc=0
+  wait "$TEST_PID" 2>/dev/null || rc=$?
   TEST_PID=""
   echo "--- $phase:"
-  grep -E "^@" "$WORK/$phase.bt" || true
+  if ! grep -E "^@" "$WORK/$phase.bt"; then
+    # Nothing counted: show why (bpftrace error, or the workload died).
+    echo "no counts; test_cupti_prof alive at attach: $alive, exit status $rc"
+    echo "bpftrace output:"
+    tail -20 "$WORK/$phase.bt"
+    echo "test_cupti_prof stderr:"
+    tail -20 "$WORK/$phase.err"
+  fi
 }
 
 echo "=== Phase events ==="
