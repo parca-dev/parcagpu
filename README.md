@@ -117,7 +117,12 @@ parcagpu times the kernel launches that pass the rate limit in one of two ways:
 - **CUDA events (default).** A sampled launch gets a start event on its stream
   at the launch call's entry and an end event at its exit. Only sampled
   launches cost anything. A graph launch is timed as one record for the whole
-  graph (`graphId` 1, named after the launch API), not per kernel. `queued` is
+  graph, not per kernel. A graph made by stream capture is named
+  `graph[K] Cx kernel`: K kernels, the kernel that launches the most threads
+  in it and its C nodes; its `graphId` is a hash of every captured kernel's
+  name, count and threads, the same across runs. Other graphs (built node by
+  node, or captured from another thread) are named after the launch API, with
+  `graphId` 1. `queued` is
   the launch call's entry and `submitted` the start event (when the GPU reached
   the launch). Times run a few microseconds early. No launch on a stream being
   captured is timed, and parcagpu's driver calls can't invalidate another
@@ -314,6 +319,7 @@ src/
   kernel_stats.cpp    kernel_stats probe
   kernel_activity.cpp CUPTI kernel activity on/off (kernel_stats, PC sampling)
   event_timing.cpp    Kernel timings from CUDA events
+  graph_names.cpp     Names for event-timed graph launches, from captures
   device_info.cpp     device_info probe
   nvtx_*.cpp          NVTX injection and collector
   env_config.cpp      Environment variable checks

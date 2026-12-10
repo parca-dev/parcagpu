@@ -126,6 +126,7 @@ add_library(parcagpucupti SHARED
     src/device_info.cpp
     src/env_config.cpp
     src/event_timing.cpp
+    src/graph_names.cpp
     src/kernel_activity.cpp
     src/kernel_stats.cpp
     src/log.cpp

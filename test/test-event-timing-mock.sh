@@ -71,7 +71,8 @@ val() {
 NAME_CHECK=""
 if [ "$(uname -m)" = aarch64 ]; then
   NAME_CHECK='
-  if (arg4 == 7 && str(arg7) == "mock_kernel") { @ev_named = count(); }'
+  if (arg4 == 7 && str(arg7) == "mock_kernel") { @ev_named = count(); }
+  if (arg4 == 7 && str(arg7) == "graph[5] 3x mock_gemm") { @ev_graph_named = count(); }'
 fi
 bt_prog() {
   local on='/@t0 && nsecs > @t0 + 2000000000 && nsecs < @t0 + 4000000000/'
@@ -83,7 +84,8 @@ usdt:'"$LIB"':parcagpu:kernel_executed '"$on"' {
   if (arg4 == 7) { @ev = count(); }
   if (arg4 == 1) { @act = count(); }
   if (arg1 < arg0) { @backwards = count(); }
-  if (arg4 == 7 && arg5 == 1) { @ev_graph = count(); }'"$NAME_CHECK"'
+  if (arg4 == 7 && arg5 != 0) { @ev_graph = count(); }
+  if (arg4 == 7 && arg5 == 1) { @ev_graph_unnamed = count(); }'"$NAME_CHECK"'
 }
 usdt:'"$LIB"':parcagpu:activity_batch '"$on"' { @batch = count(); }'
   if [ "${1:-}" = stats ]; then
@@ -143,7 +145,14 @@ check_expr "activity_batch fired per timed launch (±3)" \
 if [ -n "$NAME_CHECK" ]; then
   check_expr "kernel launches named after the kernel" "[ $(val ev_named "$B") -gt 0 ]"
 fi
-check_expr "graph launches timed as one record (graphId 1)" "[ $(val ev_graph "$B") -gt 0 ]"
+check_expr "graph launches timed as one record" "[ $(val ev_graph "$B") -gt 0 ]"
+# test_cupti_prof captures and instantiates the graph its launches run: each
+# carries the graph's id (a hash; 1 is an unnamed graph's) and name.
+check_expr "every graph launch named after its graph" "[ $(val ev_graph_unnamed "$B") -eq 0 ]"
+if [ -n "$NAME_CHECK" ]; then
+  check_expr "graph name: kernel count, top kernel's nodes and name" \
+    "[ $(val ev_graph_named "$B") -eq $(val ev_graph "$B") ]"
+fi
 check_expr "no record ends before it starts" "[ $(val backwards "$B") -eq 0 ]"
 check_expr "startup log says timings come from CUDA events" \
   "grep -q 'kernel timings from CUDA events' '$WORK/events.err'"

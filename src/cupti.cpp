@@ -30,6 +30,7 @@
 #include "device_info.h"
 #include "env_config.h"
 #include "event_timing.h"
+#include "graph_names.h"
 #include "kernel_activity.h"
 #include "kernel_stats.h"
 #include "log.h"
@@ -229,6 +230,14 @@ static constexpr CUpti_CallbackId kCaptureCbids[] = {
     CUPTI_DRIVER_TRACE_CBID_cuStreamEndCapture_ptsz,
 };
 
+// The graph resource callbacks graph_names follows.
+static constexpr CUpti_CallbackId kGraphNameCbids[] = {
+    CUPTI_CBID_RESOURCE_GRAPH_CLONED,
+    CUPTI_CBID_RESOURCE_GRAPH_DESTROY_STARTING,
+    CUPTI_CBID_RESOURCE_GRAPHEXEC_CREATED,
+    CUPTI_CBID_RESOURCE_GRAPHEXEC_DESTROY_STARTING,
+};
+
 static void trackStreamCapture(CUpti_CallbackId cbid,
                                const CUpti_CallbackData *cbdata) {
   switch (cbid) {
@@ -242,6 +251,7 @@ static void trackStreamCapture(CUpti_CallbackId cbid,
     if (*static_cast<const CUresult *>(cbdata->functionReturnValue) !=
         CUDA_SUCCESS)
       g_streamCaptures.fetch_sub(1);
+    graph_names::captureBegan(cbdata);
     break;
   case CUPTI_DRIVER_TRACE_CBID_cuStreamEndCapture:
   case CUPTI_DRIVER_TRACE_CBID_cuStreamEndCapture_ptsz: {
@@ -249,6 +259,7 @@ static void trackStreamCapture(CUpti_CallbackId cbid,
     int n = g_streamCaptures.load();
     while (n > 0 && !g_streamCaptures.compare_exchange_weak(n, n - 1))
       ;
+    graph_names::captureEnded(cbdata);
     break;
   }
   default:
@@ -950,6 +961,10 @@ public:
     proton::cupti::enableCallback<true>(
         1, subscriber, CUPTI_CB_DOMAIN_RESOURCE,
         CUPTI_CBID_RESOURCE_CONTEXT_DESTROY_STARTING);
+    // Graph names for event-timed graph launches (graph_names.h).
+    for (CUpti_CallbackId cbid : kGraphNameCbids)
+      proton::cupti::enableCallback<false>(1, subscriber,
+                                           CUPTI_CB_DOMAIN_RESOURCE, cbid);
 
     // Blocking-class callbacks for the cuda_blocking_call probe, once the
     // agent turns them on (never without an agent).
@@ -1028,6 +1043,9 @@ public:
       proton::cupti::enableCallback<false>(
           0, subscriber, CUPTI_CB_DOMAIN_RESOURCE,
           CUPTI_CBID_RESOURCE_CONTEXT_DESTROY_STARTING);
+      for (CUpti_CallbackId cbid : kGraphNameCbids)
+        proton::cupti::enableCallback<false>(0, subscriber,
+                                             CUPTI_CB_DOMAIN_RESOURCE, cbid);
       // Mirror the blocking callbacks enabled by syncBlockingCallbacks().
       if (blockingCallbacksOn.load(std::memory_order_acquire)) {
         for (const auto &cb : kBlockingCallbacks)
@@ -1453,6 +1471,25 @@ private:
         }
         if (cbid == CUPTI_CBID_RESOURCE_CONTEXT_DESTROY_STARTING)
           event_timing::contextDestroying(resData->context);
+        if (const auto *g = static_cast<const CUpti_GraphData *>(
+                resData->resourceDescriptor)) {
+          switch (cbid) {
+          case CUPTI_CBID_RESOURCE_GRAPH_CLONED:
+            graph_names::graphCloned(g->originalGraph, g->graph);
+            break;
+          case CUPTI_CBID_RESOURCE_GRAPH_DESTROY_STARTING:
+            graph_names::graphDestroying(g->graph);
+            break;
+          case CUPTI_CBID_RESOURCE_GRAPHEXEC_CREATED:
+            graph_names::execCreated(g->graph, g->graphExec);
+            break;
+          case CUPTI_CBID_RESOURCE_GRAPHEXEC_DESTROY_STARTING:
+            graph_names::execDestroying(g->graphExec);
+            break;
+          default:
+            break;
+          }
+        }
 
         // The rest is for PC sampling (only if enabled)
         if (!profiler.pcSamplingEnabled) {
@@ -1627,6 +1664,9 @@ private:
         }
 
         if (isKernelLaunchCb) {
+          // symbolName is only valid for kernel launches, not graph ones.
+          if (!proton::isGraphLaunch(cbid))
+            graph_names::launched(cbdata, cbid);
           event_timing::end(cbdata);
           if (g_streamCaptures.load(std::memory_order_relaxed) == 0)
             event_timing::reap();

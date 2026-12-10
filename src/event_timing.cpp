@@ -10,6 +10,7 @@
 #include <mutex>
 #include <vector>
 
+#include "graph_names.h"
 #include "log.h"
 #include "probes.h"
 
@@ -103,7 +104,7 @@ struct Pending {
   uint32_t correlationId;
   uint32_t deviceId;
   uint32_t streamId;
-  bool graph;
+  uint32_t graphId; // 0 for a kernel launch
   const char *name;
 };
 
@@ -286,7 +287,7 @@ bool anchorLive(CUcontext ctx, const Anchor &a) {
 
 void fire(const Pending &p, uint64_t startNs, uint64_t endNs) {
   PARCAGPU_KERNEL_EXECUTED(startNs, endNs, p.correlationId, p.deviceId,
-                           p.streamId, p.graph ? 1 : 0, 0, p.name);
+                           p.streamId, p.graphId, 0, p.name);
   // parca-agent prefers activity_batch to kernel_executed: hand it a record
   // shaped like CUPTI's.
   CUpti_ActivityKernel5 rec{};
@@ -298,14 +299,16 @@ void fire(const Pending &p, uint64_t startNs, uint64_t endNs) {
   rec.correlationId = p.correlationId;
   rec.deviceId = p.deviceId;
   rec.streamId = p.streamId;
-  rec.graphId = p.graph ? 1 : 0;
+  rec.graphId = p.graphId;
   rec.name = p.name;
   const void *ptr = &rec;
   parcagpuActivityBatch(&ptr, 1);
 }
 
 // The driver lacks part of the event API (Dispatch throws for a missing
-// symbol): stop trying.
+// symbol): stop trying. Shouldn't happen: every call here predates the
+// oldest driver and CUPTI parcagpu supports. No fallback to kernel activity,
+// just the warning.
 void unavailable(const std::exception &e) {
   if (g_available.exchange(false))
     PLOG_WARN(0, kLogComponent,
@@ -351,9 +354,18 @@ bool begin(const CUpti_CallbackData *cb, CUpti_CallbackId cbid,
     p.correlationId = cb->correlationId;
     p.deviceId = deviceId;
     p.streamId = streamId;
-    p.graph = cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch ||
-              cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz;
-    p.name = cb->symbolName ? cb->symbolName : cb->functionName;
+    if (cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch ||
+        cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz) {
+      // symbolName isn't valid for a graph launch: name it after the graph
+      // (graph_names.h), else after the call.
+      const auto n = graph_names::forExec(
+          static_cast<const cuGraphLaunch_params *>(cb->functionParams)
+              ->hGraph);
+      p.name = n.name ? n.name : cb->functionName;
+      p.graphId = n.name ? n.id : 1;
+    } else {
+      p.name = cb->symbolName ? cb->symbolName : cb->functionName;
+    }
     t_launch = p;
     t_stream = s;
     t_begun = true;
