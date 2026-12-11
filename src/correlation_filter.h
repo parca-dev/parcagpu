@@ -38,15 +38,21 @@ enum GraphCorrelationState {
 // Uses 2-slot state machine to detect when all kernels from a graph have
 // arrived
 struct GraphCorrelationEntry {
-  uint8_t state[2];         // State for alternating cycles
-  bool ever_seen_kernel;    // True once we've seen at least one kernel activity
-  uint32_t insertion_cycle; // Buffer cycle when entry was created
+  uint8_t state[2];      // State for alternating cycles
+  bool ever_seen_kernel; // True once we've seen at least one kernel activity
+  uint64_t insertion_ns; // coarseNowNs() when the entry was created
 
-  GraphCorrelationEntry(uint32_t cycle);
+  GraphCorrelationEntry(uint64_t now_ns);
 };
 
 class GraphCorrelationMap {
 public:
+  // How long an entry whose graph produced no kernel record is kept. Records
+  // arrive within CUPTI's flush period plus the time the launch waits on the
+  // GPU; a count of buffers is no measure of that, as a backlog of hundreds
+  // of buffers is delivered in one go.
+  static constexpr uint64_t kNeverSeenTimeoutNs = 10'000'000'000ULL;
+
   GraphCorrelationMap();
 
   void insert(uint32_t correlation_id);
