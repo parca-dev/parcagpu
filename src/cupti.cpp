@@ -191,6 +191,17 @@ static PCRateController g_pcController;
 static std::atomic<int> g_streamCaptures{0};
 static std::atomic<int> g_pcTransitions{0};
 
+// Callbacks (CUPTI and driver) running in parcagpu code, in all threads and
+// in this one, and whether exit cleanup has begun. cleanup() runs from atexit
+// while other threads may still be inside a callback, applying an agent change
+// or held at the gate; static destructors free the state they use right after
+// it.
+static std::atomic<int> g_callbacksInFlight{0};
+thread_local int t_callbacksInFlight = 0;
+static std::atomic<bool> g_shuttingDown{false};
+// How long cleanup() waits for those callbacks to return.
+static constexpr uint64_t kCleanupWaitNs = 5'000'000'000ULL;
+
 // How long a BeginCapture waits for a state change (a window opening's
 // synchronize waits for the GPU); then it goes ahead.
 static constexpr uint64_t kCaptureWaitNs = 1'000'000'000ULL;
@@ -254,6 +265,23 @@ static uint64_t nowNs() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+}
+
+// Waits, at most kCleanupWaitNs, until no other thread is inside a callback.
+static void waitForCallbacks() {
+  const uint64_t start = nowNs();
+  int others;
+  while ((others = g_callbacksInFlight.load(std::memory_order_acquire) -
+                   t_callbacksInFlight) > 0) {
+    if (nowNs() - start >= kCleanupWaitNs) {
+      PLOG_WARN(0, kLogComponent,
+                "cleanup: %d callbacks still running after %llu ms", others,
+                (unsigned long long)(kCleanupWaitNs / 1'000'000ULL));
+      return;
+    }
+    struct timespec ts = {0, 1'000'000};
+    nanosleep(&ts, nullptr);
+  }
 }
 
 // Callback work that only needs to happen now and then: re-emitting metadata
@@ -985,6 +1013,8 @@ public:
       return; // Already cleaned up
     }
 
+    // From here on, callbacks only keep the gate balanced and return.
+    g_shuttingDown.store(true, std::memory_order_release);
     PLOG_DEBUG(kLogComponent, "Cleanup started");
 
     parcagpu::agentCtlShutdown();
@@ -1024,6 +1054,11 @@ public:
             CUPTI_CBID_RESOURCE_CONTEXT_CREATED);
       }
     }
+    // Wait for callbacks that were already running to return before
+    // flushing (CUPTI's worker may need the driver lock one of them holds)
+    // and before static destructors free what they use.
+    waitForCallbacks();
+
     // Flush this thread's pending NVTX batch; other live threads drain
     // via the pthread_key destructor on their own exit.
     parcagpu::nvtx::flushCurrentThread();
@@ -1406,6 +1441,16 @@ private:
 
   static void callbackHandler(void *userdata, CUpti_CallbackDomain domain,
                               CUpti_CallbackId cbid, const void *cbdata_void) {
+    struct InFlight {
+      InFlight() {
+        t_callbacksInFlight++;
+        g_callbacksInFlight.fetch_add(1, std::memory_order_acq_rel);
+      }
+      ~InFlight() {
+        g_callbacksInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        t_callbacksInFlight--;
+      }
+    } inFlight;
     // libcupti invokes us from contexts whose callers weren't built with
     // C++ EH support, so any uncaught throw aborts the process. Treat the
     // whole body as untrusted and swallow exceptions at the boundary.
@@ -1431,8 +1476,10 @@ private:
       }
     }
     // A driver call parcagpu made itself, from this handler or the release
-    // thread: nothing more to do, and the caller may hold our locks.
-    if (InternalScope::active())
+    // thread: nothing more to do, and the caller may hold our locks. Or exit
+    // cleanup has begun.
+    if (InternalScope::active() ||
+        g_shuttingDown.load(std::memory_order_acquire))
       return;
     InternalScope internal;
     try {
