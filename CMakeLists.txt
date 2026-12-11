@@ -146,6 +146,10 @@ target_link_libraries(parcagpucupti
     dl
     pthread
 )
+# Bind every import at load time. A lazy PLT binding made from a CUPTI or
+# driver callback can take the dynamic loader's lock (glibc add_dependency),
+# which deadlocks against a thread inside dlopen that calls into CUDA.
+target_link_options(parcagpucupti PRIVATE -Wl,-z,now)
 
 # Set output directory
 set_target_properties(parcagpucupti PROPERTIES
@@ -207,6 +211,16 @@ if(BUILD_TESTS)
     )
     set_target_properties(test_cupti_prof PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    # LD_PRELOAD shim counting loader-lock calls from callbacks
+    # (test-loader-lock.sh).
+    add_library(loader_lock_guard SHARED
+        test/loader_lock_guard.c
+    )
+    target_link_libraries(loader_lock_guard dl)
+    set_target_properties(loader_lock_guard PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
     )
 
     # Create libcuda.so.1 symlink for test (Proton expects libcuda.so.1)
@@ -363,6 +377,8 @@ if(BUILD_TESTS)
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-graph-rate-limit.sh)
     parcagpu_test(pc-contexts LABELS mock
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-pc-contexts.sh)
+    parcagpu_test(loader-lock LABELS mock
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-loader-lock.sh)
     find_program(GO_EXECUTABLE go)
     if(GO_EXECUTABLE)
         add_test(NAME agent-ctl COMMAND ${GO_EXECUTABLE} test -count=1 ./...
