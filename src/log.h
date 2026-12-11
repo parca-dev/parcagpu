@@ -14,7 +14,8 @@
 //    parcagpu, usually before an agent has attached to the new process; without
 //    the replay it would never see them. Replayed records keep their time, so a
 //    consumer that sees one twice can drop it by (pid, time_ns).
-//  - stderr: everything with PARCAGPU_DEBUG set, else errors only.
+//  - stderr: everything with PARCAGPU_DEBUG set, else errors only, at most
+//    10 a second followed by a count of the lines dropped.
 //
 // The first record a process writes is preceded by a build record: info,
 // component "build", message buildInfo() (version.h), e.g.

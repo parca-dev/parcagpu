@@ -1248,8 +1248,25 @@ private:
                *buffer, *bufferSize);
   }
 
+  // Runs on CUPTI's worker thread (or a flushing thread), from frames not
+  // built with C++ EH: a throw out of here, such as bad_alloc from the
+  // kernel_stats table, would terminate the process.
   static void completeBuffer(CUcontext ctx, uint32_t streamId, uint8_t *buffer,
                              size_t size, size_t validSize) {
+    try {
+      processBuffer(ctx, streamId, buffer, validSize);
+    } catch (const std::exception &e) {
+      PLOG_WARN(0, kLogComponent, "activity buffer: caught %s; rest skipped",
+                e.what());
+    } catch (...) {
+      PLOG_WARN(0, kLogComponent,
+                "activity buffer: caught an unknown exception; rest skipped");
+    }
+    std::free(buffer);
+  }
+
+  static void processBuffer(CUcontext ctx, uint32_t streamId, uint8_t *buffer,
+                            size_t validSize) {
     CUpti_Activity *record = nullptr;
     int recordCount = 0;
     int filteredCount = 0;
@@ -1369,9 +1386,6 @@ private:
     CuptiProfiler::instance().outstandingEvents = 0;
 
     reportDroppedRecords(ctx, streamId);
-
-    // Free the buffer (Proton's pattern)
-    std::free(buffer);
   }
 
   // CUPTI drops activity records when it has no buffer to put them in.
