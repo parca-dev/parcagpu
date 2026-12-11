@@ -244,6 +244,9 @@ private:
     size_t size;
     uint64_t lastEmittedNs; // monotonic; for emitMetadata staleness check
     std::string path;       // Optional original file, not a copy or disk cache.
+    // CUPTI's copy of the cubin in each module loaded from it, freed when
+    // that module unloads; data is the first.
+    std::vector<const char *> copies;
   };
   std::vector<CubinRef> loadedCubins;
 
