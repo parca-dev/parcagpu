@@ -125,6 +125,7 @@ add_library(parcagpucupti SHARED
     src/correlation_filter.cpp
     src/device_info.cpp
     src/env_config.cpp
+    src/kernel_activity.cpp
     src/kernel_stats.cpp
     src/log.cpp
     src/nvtx_collector.cpp

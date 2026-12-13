@@ -29,6 +29,7 @@
 #include "correlation_filter.h"
 #include "device_info.h"
 #include "env_config.h"
+#include "kernel_activity.h"
 #include "kernel_stats.h"
 #include "log.h"
 #include "machine_gpus.h"
@@ -102,6 +103,45 @@ static const char *currentModuleLoadPath() {
 }
 
 uint32_t currentRuntimeCorrelationId() { return runtimeEnterCorrelationId; }
+
+// kernel_activity::global().epoch() at the ENTER of this thread's launch in
+// flight (the runtime call's, for a driver launch under one), so its EXIT
+// can tell whether CUPTI records the launch.
+thread_local uint64_t launchEnterEpoch = 0;
+
+// Kernel activity windows (kernel_activity.h): on for the window, off for the
+// gap. PARCAGPU_KERNEL_ACTIVITY_GAP_MS=0, or the agent's
+// PARCAGPU_FEATURE_ALL_KERNELS, keeps it on for every launch.
+static constexpr uint64_t kDefaultKernelActivityWindowMs = 10;
+static constexpr uint64_t kDefaultKernelActivityGapMs = 90;
+static uint64_t g_kernelActivityWindowMs = kDefaultKernelActivityWindowMs;
+static uint64_t g_kernelActivityGapMs = kDefaultKernelActivityGapMs;
+
+// cuptiActivityEnable/Disable, resolved at initialization: the switch calls
+// them from launch callbacks, where a lazy dlsym (Proton's dispatch) is not
+// safe.
+using ActivityToggleFn = CUptiResult (*)(CUpti_ActivityKind);
+static ActivityToggleFn g_activityEnable = nullptr;
+static ActivityToggleFn g_activityDisable = nullptr;
+
+static bool setKernelActivity(bool on) {
+  const CUptiResult r = (on ? g_activityEnable : g_activityDisable)(
+      CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL);
+  if (r != CUPTI_SUCCESS) {
+    PLOG_WARN(r, kLogComponent, "cuptiActivity%s(CONCURRENT_KERNEL) failed: %d",
+              on ? "Enable" : "Disable", (int)r);
+    return false;
+  }
+  PLOG_TRACE(kLogComponent, "kernel activity %s", on ? "on" : "off");
+  return true;
+}
+
+// The switch's inputs on this call.
+static inline kernel_activity::Switch::Inputs kernelActivityInputs() {
+  return {PARCAGPU_CUDA_CORRELATION_ENABLED() != 0,
+          parcagpu::agentCtlFeature(PARCAGPU_FEATURE_ALL_KERNELS,
+                                    g_kernelActivityGapMs == 0)};
+}
 
 // Configured probe rates (tokens/sec), read from env once in init_debug; the
 // agent's, when it sets them, take precedence. Globals because the buckets
@@ -686,6 +726,17 @@ void init_debug() {
       }
     }
 
+    if (const char *env = getenv("PARCAGPU_KERNEL_ACTIVITY_WINDOW_MS")) {
+      long ms = atol(env);
+      if (ms > 0)
+        g_kernelActivityWindowMs = (uint64_t)ms;
+    }
+    if (const char *env = getenv("PARCAGPU_KERNEL_ACTIVITY_GAP_MS")) {
+      long ms = atol(env);
+      if (ms >= 0)
+        g_kernelActivityGapMs = (uint64_t)ms;
+    }
+
     const char *targetRateEnv = getenv("PARCAGPU_PC_SAMPLING_RATE");
     if (targetRateEnv) {
       double r = atof(targetRateEnv);
@@ -980,9 +1031,15 @@ public:
       return false;
     }
 
-    // Enable kernel activity recording
-    result = proton::cupti::activityEnable<false>(
-        CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL);
+    // Enable kernel activity recording. From here on the switch turns it
+    // off and on (kernel_activity.h), from launch callbacks.
+    g_activityEnable = reinterpret_cast<ActivityToggleFn>(
+        dlsym(proton::cupti::ExternLibCupti::lib, "cuptiActivityEnable"));
+    g_activityDisable = reinterpret_cast<ActivityToggleFn>(
+        dlsym(proton::cupti::ExternLibCupti::lib, "cuptiActivityDisable"));
+    result = g_activityEnable && g_activityDisable
+                 ? g_activityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL)
+                 : CUPTI_ERROR_NOT_SUPPORTED;
     if (result != CUPTI_SUCCESS) {
       PLOG_ERROR(result, kLogComponent,
                  "cuptiActivityEnable(CONCURRENT_KERNEL) failed: %s (%d); no "
@@ -992,6 +1049,10 @@ public:
       PLOG_DEBUG(kLogComponent, "Enabled CONCURRENT_KERNEL activity");
     }
     kernelActivityEnabled = result == CUPTI_SUCCESS;
+    kernel_activity::global().init(
+        kernelActivityEnabled ? setKernelActivity : nullptr,
+        kernelActivityEnabled, g_kernelActivityWindowMs * 1'000'000ULL,
+        g_kernelActivityGapMs * 1'000'000ULL);
     kernel_stats::setActivityEnabled(kernelActivityEnabled);
     if (kernelActivityEnabled)
       setFlushPeriod();
@@ -1066,10 +1127,12 @@ public:
     // The forced flush ran completeBuffer for the last records; report them.
     kernel_stats::maybeEmit(/*force=*/true);
 
-    if (auto r = proton::cupti::activityDisable<false>(
-            CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL);
-        r != CUPTI_SUCCESS) {
-      PLOG_DEBUG(kLogComponent, "activityDisable failed: %d", r);
+    kernel_activity::global().shutdown();
+    if (g_activityDisable) {
+      if (auto r = g_activityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL);
+          r != CUPTI_SUCCESS) {
+        PLOG_DEBUG(kLogComponent, "activityDisable failed: %d", r);
+      }
     }
 
     if (subscriber) {
@@ -1098,11 +1161,14 @@ private:
     proton::cupti::getVersion<false>(&cupti);
     PLOG_INFO(kLogComponent,
               "parcagpu %s active: CUDA driver %d.%d.%d, CUPTI v%u (headers "
-              "API %d), kernel activity %s, PC sampling %s, launch rate "
+              "API %d), kernel activity %s%s, PC sampling %s, launch rate "
               "limit %.1f/s, graph %.1f/s per thread, agent control %s",
               parcagpu::buildVersion(), driver / 1000, (driver % 1000) / 10,
               driver % 10, cupti, CUPTI_API_VERSION,
               kernelActivityEnabled ? "on" : "off",
+              !kernelActivityEnabled      ? ""
+              : g_kernelActivityGapMs > 0 ? " (in windows)"
+                                          : " (every launch)",
               !pcSamplingEnabled       ? "off"
               : pcSampling.envSampling ? "on (environment)"
                                        : "available to the agent",
@@ -1590,6 +1656,21 @@ private:
           else if (domain == CUPTI_CB_DOMAIN_RUNTIME_API)
             runtimeEnterCorrelationId = correlationId;
 
+          // A launch: turn kernel activity on or off if due, and note
+          // whether it is on, at the outermost call (a driver launch under a
+          // runtime one has the runtime call's correlation ID).
+          if (!isBlocking) {
+            auto &activity = kernel_activity::global();
+            // No change during a stream capture: CUPTI may make driver calls
+            // that a capture forbids, and captured launches don't run.
+            activity.onCall(
+                coarseNowNs(), isKernelLaunchCb, kernelActivityInputs(),
+                g_streamCaptures.load(std::memory_order_relaxed) > 0);
+            if (domain == CUPTI_CB_DOMAIN_RUNTIME_API ||
+                correlationId != runtimeEnterCorrelationId)
+              launchEnterEpoch = activity.epoch();
+          }
+
           if (profiler.pcSamplingEnabled) {
             // Sample if the agent's configuration grants this context's
             // device, or with no agent configuration if the environment asks.
@@ -1682,6 +1763,18 @@ private:
         if (!PARCAGPU_CUDA_CORRELATION_ENABLED())
           return;
 
+        // Whether CUPTI records this launch's kernels: kernel activity was on
+        // from its ENTER to here. Only those are worth a sample for timing,
+        // and only theirs will ever leave the correlation filter. While its
+        // context is PC sampling every launch is reported (below). Not
+        // recorded: no token spent, so the bucket fills up for the next
+        // kernel activity window.
+        const bool recorded =
+            kernel_activity::global().recorded(launchEnterEpoch);
+        const bool pcSampling = profiler.pcSampling.isSampling(cbdata->context);
+        if (!recorded && !pcSampling)
+          return;
+
         const char *name = callbackName(domain, cbid, cbdata);
         int signedCbid;
 
@@ -1732,7 +1825,7 @@ private:
         // launch's context is PC sampling, whichever thread opened the window:
         // every kernel needs its correlation callback to match PC samples to
         // CPU stacks on the agent side.
-        if (!profiler.pcSampling.isSampling(cbdata->context)) {
+        if (!pcSampling) {
           applyRateLimits();
           TokenBucket &limiter =
               isGraphLaunch ? graphCallbackLimiter : callbackLimiter;
@@ -1751,12 +1844,13 @@ private:
         PARCAGPU_CUDA_CORRELATION(correlationId, signedCbid, name);
 
         // Insert into correlation filter so we can match kernel activities
-        // later
-        if (isGraphLaunch) {
+        // later. A launch that isn't recorded (PC sampling, with kernel
+        // activity off) has none to match.
+        if (recorded && isGraphLaunch) {
           g_graphCorrelationMap.insert(correlationId);
           PLOG_TRACE(kLogComponent, "Inserted correlationId=%u into graph map",
                      correlationId);
-        } else {
+        } else if (recorded) {
           g_correlationFilter.insert(correlationId);
           PLOG_TRACE(kLogComponent,
                      "Inserted correlationId=%u into correlation filter",
