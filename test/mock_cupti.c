@@ -66,6 +66,8 @@ static size_t __enabled_cb_count = 0;
 // Domains enabled as a whole (cuptiEnableDomain), by domain number.
 static int __enabled_domains[CUPTI_CB_DOMAIN_SIZE];
 
+static void __pc_state_driver_domain(uint32_t on);
+
 CUptiResult cuptiEnableDomain(uint32_t enable,
                               CUpti_SubscriberHandle subscriber,
                               CUpti_CallbackDomain domain) {
@@ -75,6 +77,8 @@ CUptiResult cuptiEnableDomain(uint32_t enable,
   if (domain >= CUPTI_CB_DOMAIN_SIZE)
     return CUPTI_ERROR_INVALID_PARAMETER;
   __enabled_domains[domain] = enable != 0;
+  if (domain == CUPTI_CB_DOMAIN_DRIVER_API)
+    __pc_state_driver_domain(enable != 0);
   return CUPTI_SUCCESS;
 }
 
@@ -312,11 +316,19 @@ static int __pc_enables_in_context_created;
 // (0..MOCK_MAX_CTX), uint32 [2i] = sampling now, [2i+1] = starts so far;
 // then bad starts, bad stops, and cuptiGetContextId calls; then, per context
 // index, whether PC sampling is enabled; then, per context index, the
-// hardware buffer size set, MB (0 = not set since enabled).
+// hardware buffer size set, MB (0 = not set since enabled); then whether the
+// driver API domain is enabled as a whole (the PC sampling gate's callbacks).
 static uint32_t *__pc_state_file;
 #define MOCK_PC_ENABLED_WORD (2 * (MOCK_MAX_CTX + 1) + 3)
 #define MOCK_PC_HWBUF_WORD (MOCK_PC_ENABLED_WORD + MOCK_MAX_CTX + 1)
-#define MOCK_PC_STATE_WORDS (MOCK_PC_HWBUF_WORD + MOCK_MAX_CTX + 1)
+#define MOCK_PC_DRIVER_DOMAIN_WORD (MOCK_PC_HWBUF_WORD + MOCK_MAX_CTX + 1)
+#define MOCK_PC_STATE_WORDS (MOCK_PC_DRIVER_DOMAIN_WORD + 1)
+
+static void __pc_state_driver_domain(uint32_t on) {
+  if (__pc_state_file)
+    __atomic_store_n(&__pc_state_file[MOCK_PC_DRIVER_DOMAIN_WORD], on,
+                     __ATOMIC_RELEASE);
+}
 
 static void __pc_state_enabled(CUcontext ctx, uint32_t on);
 
