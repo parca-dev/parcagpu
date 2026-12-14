@@ -19,8 +19,8 @@ constexpr const char *kLogComponent = "device_info";
 } // namespace
 
 // Proton's CUDA dispatch table lacks these driver calls, and its ExternLibCuda
-// is private to CudaApi.cpp; declare an equivalent lazily-dlopen'd handle here
-// rather than patching the submodule.
+// is private to CudaApi.cpp; declare an equivalent handle here rather than
+// patching the submodule. proton::resolveDispatch() looks these up at init.
 namespace proton::cuda {
 struct ExternLibCudaDeviceInfo : public ExternLibBase {
   using RetType = CUresult;
