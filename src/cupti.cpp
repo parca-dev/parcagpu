@@ -1384,7 +1384,6 @@ private:
 
     // End cycle - cleanup completed graph entries
     g_graphCorrelationMap.cycle_end();
-    g_correlationFilter.expire();
 
     kernel_stats::maybeEmit(/*force=*/false);
 

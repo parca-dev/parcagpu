@@ -12,33 +12,38 @@ namespace parcagpu {
 //=============================================================================
 
 void CorrelationFilter::insert(uint32_t correlation_id) {
+  constexpr uint64_t kGenerationNs = secondsToNs(kGenerationSecs);
   const uint64_t now = coarseNowNs();
+  // Declared before the lock, so destroyed after it is released: dropping a
+  // generation frees its nodes and buckets, so the sets don't keep the
+  // capacity of a past burst, and the freeing doesn't hold up other threads.
+  Set droppedPrevious, droppedCurrent;
   std::lock_guard<std::mutex> lock(mutex_);
-  map_.emplace(correlation_id, now);
+  if (generation_start_ns_ == 0) {
+    generation_start_ns_ = now;
+  } else if (now - generation_start_ns_ >= kGenerationNs) {
+    droppedPrevious.swap(previous_);
+    // Every insert is within a generation of its generation's start, so
+    // after two generations with no insert, current_ is old enough to drop.
+    if (now - generation_start_ns_ >= 2 * kGenerationNs)
+      droppedCurrent.swap(current_);
+    else
+      previous_.swap(current_);
+    generation_start_ns_ = now;
+  }
+  current_.insert(correlation_id);
 }
 
 bool CorrelationFilter::check_and_remove(uint32_t correlation_id) {
   std::lock_guard<std::mutex> lock(mutex_);
-  return map_.erase(correlation_id) > 0;
-}
-
-void CorrelationFilter::expire() {
-  const uint64_t now = coarseNowNs();
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (now - last_expire_ns_ < 1'000'000'000ULL)
-    return;
-  last_expire_ns_ = now;
-  for (auto it = map_.begin(); it != map_.end();) {
-    if (now - it->second > kNeverSeenTimeoutNs)
-      it = map_.erase(it);
-    else
-      ++it;
-  }
+  if (current_.erase(correlation_id))
+    return true;
+  return !previous_.empty() && previous_.erase(correlation_id);
 }
 
 size_t CorrelationFilter::size() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return map_.size();
+  return current_.size() + previous_.size();
 }
 
 //=============================================================================

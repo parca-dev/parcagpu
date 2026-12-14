@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace parcagpu {
 
@@ -16,21 +17,25 @@ namespace parcagpu {
 // CorrelationFilter for non-graph kernel launches
 // Insert on API callback, check-and-remove on kernel activity. A launch made
 // during stream capture is only recorded into the graph and never gets a
-// kernel record of its own; expire() drops such entries.
+// kernel record of its own, so entries are kept in two generations: inserts go
+// to the current one, and once it is kGenerationSecs old it becomes the
+// previous one and the old previous one is dropped. An entry is kept for at
+// least kGenerationSecs; a kernel record normally arrives within CUPTI's 1 s
+// flush period plus however long the kernel waited on the GPU.
 class CorrelationFilter {
 public:
-  // How long an entry with no kernel record is kept.
-  static constexpr uint64_t kNeverSeenTimeoutNs = 10'000'000'000ULL;
+  static constexpr uint64_t kGenerationSecs = 5;
 
   void insert(uint32_t correlation_id);
   bool check_and_remove(uint32_t correlation_id);
-  // Drops entries older than kNeverSeenTimeoutNs, at most once a second.
-  void expire();
   size_t size() const;
 
 private:
-  std::unordered_map<uint32_t, uint64_t> map_; // id -> coarseNowNs() at insert
-  uint64_t last_expire_ns_ = 0;
+  using Set = std::unordered_set<uint32_t>;
+
+  Set current_;
+  Set previous_;
+  uint64_t generation_start_ns_ = 0; // coarseNowNs() when current_ began
   mutable std::mutex mutex_;
 };
 
