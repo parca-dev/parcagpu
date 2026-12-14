@@ -82,6 +82,14 @@ static std::atomic<uint32_t> g_bufferCycle{0};
 // runtime calls)
 thread_local uint32_t runtimeEnterCorrelationId = 0;
 
+// The name of the driver launch made under the runtime call in progress (its
+// correlation ID), for the runtime call to report: CUPTI's symbolName is
+// unreliable in runtime callbacks (callbackName). The driver's kernel name
+// lives as long as the kernel's module, which is still loaded when the runtime
+// call returns.
+thread_local const char *driverLaunchName = nullptr;
+thread_local uint32_t driverLaunchCorrelationId = 0;
+
 // A resource MODULE_LOADED callback can run inside cuModuleLoad. CUPTI's
 // resource record has no filename, so carry that optional hint across the
 // synchronous call. Canonicalize in the application's cwd/mount namespace.
@@ -1682,13 +1690,18 @@ private:
         if (!PARCAGPU_CUDA_CORRELATION_ENABLED())
           return;
 
-        const char *name = callbackName(domain, cbid, cbdata);
+        const char *name = callbackName(
+            domain, cbid, cbdata,
+            correlationId == driverLaunchCorrelationId ? driverLaunchName
+                                                       : nullptr);
         int signedCbid;
 
         if (domain == CUPTI_CB_DOMAIN_DRIVER_API) {
           // Skip if this driver call is under a runtime call (same correlation
-          // ID)
+          // ID); the runtime call reports it under this name.
           if (correlationId == runtimeEnterCorrelationId) {
+            driverLaunchName = name;
+            driverLaunchCorrelationId = correlationId;
             PLOG_TRACE(kLogComponent,
                        "Skipping driver EXIT correlationId=%u - "
                        "runtime will handle",
