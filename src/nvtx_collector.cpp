@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <mutex>
@@ -14,6 +15,7 @@
 #include "probes.h"
 
 #include <dlfcn.h>
+#include <gnu/libc-version.h>
 
 #include "Driver/GPU/CudaApi.h"
 
@@ -261,6 +263,19 @@ void emitResourceName(uint32_t kind, uint64_t id, const char *name) {
   g_testResourceNamesFired.fetch_add(1, std::memory_order_relaxed);
 }
 
+namespace {
+
+// glibc 2.41 and later keep every environ array they replace, so setenv is
+// safe against concurrent getenv; older versions free it.
+bool setenvIsThreadSafe() {
+  int major = 0, minor = 0;
+  if (sscanf(gnu_get_libc_version(), "%d.%d", &major, &minor) != 2)
+    return false;
+  return major > 2 || (major == 2 && minor >= 41);
+}
+
+} // namespace
+
 void onCudaInjected() {
   g_cudaReady.store(true, std::memory_order_release);
 
@@ -268,10 +283,24 @@ void onCudaInjected() {
   // that already made their first NVTX call before cuInit only see us if the
   // launcher set NVTX_INJECTION64_PATH; that's the recommended setup. Never
   // override an existing value (e.g. nsys's own injection).
-  Dl_info info;
-  if (dladdr(reinterpret_cast<void *>(&onCudaInjected), &info) &&
-      info.dli_fname) {
-    setenv("NVTX_INJECTION64_PATH", info.dli_fname, /*overwrite=*/0);
+  //
+  // Adding a variable can move the environ array. Before glibc 2.41 setenv
+  // frees the old array, so another thread inside getenv() or walking environ
+  // at that moment reads freed memory and can crash; 2.41 and later never
+  // free it. cuInit runs at an arbitrary point in a multithreaded program, so
+  // only add the variable where that is safe.
+  if (getenv("NVTX_INJECTION64_PATH") == nullptr) {
+    Dl_info info;
+    if (!setenvIsThreadSafe()) {
+      PLOG_INFO(kLogComponent,
+                "glibc %s: not setting NVTX_INJECTION64_PATH (unsafe while "
+                "other threads read the environment); set it in the launcher "
+                "to record NVTX ranges",
+                gnu_get_libc_version());
+    } else if (dladdr(reinterpret_cast<void *>(&onCudaInjected), &info) &&
+               info.dli_fname) {
+      setenv("NVTX_INJECTION64_PATH", info.dli_fname, /*overwrite=*/0);
+    }
   }
   const char *injectPath = getenv("NVTX_INJECTION64_PATH");
   PLOG_DEBUG(kLogComponent, "NVTX_INJECTION64_PATH=%s",
