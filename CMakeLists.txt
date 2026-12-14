@@ -269,6 +269,17 @@ if(BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
+    add_executable(test_graph_map_expiry
+        test/test_graph_map_expiry.cpp
+        src/correlation_filter.cpp
+    )
+    target_include_directories(test_graph_map_expiry PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    set_target_properties(test_graph_map_expiry PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     add_executable(test_callback_name
         test/test_callback_name.cpp
         ${PROTON_SOURCES}
@@ -377,6 +388,8 @@ if(BUILD_TESTS)
         COMMAND ${PARCAGPU_TEST_BIN}/test_profiling_access)
     parcagpu_test(callback-name LABELS unit
         COMMAND ${PARCAGPU_TEST_BIN}/test_callback_name)
+    parcagpu_test(graph-map-expiry LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_graph_map_expiry)
     parcagpu_test(nvtx LABELS unit
         ENV PARCAGPU_TEST_LIB=${PARCAGPU_TEST_LIB}
         COMMAND ${PARCAGPU_TEST_BIN}/test_nvtx)
