@@ -43,8 +43,6 @@ GraphCorrelationEntry::GraphCorrelationEntry(uint64_t now_ns)
 // GraphCorrelationMap implementation
 //=============================================================================
 
-GraphCorrelationMap::GraphCorrelationMap() : current_cycle_(0) {}
-
 void GraphCorrelationMap::insert(uint32_t correlation_id) {
   std::lock_guard<std::mutex> lock(mutex_);
   map_.emplace(correlation_id, GraphCorrelationEntry(coarseNowNs()));
@@ -52,7 +50,6 @@ void GraphCorrelationMap::insert(uint32_t correlation_id) {
 
 void GraphCorrelationMap::cycle_start(uint32_t cycle) {
   std::lock_guard<std::mutex> lock(mutex_);
-  current_cycle_ = cycle;
   uint32_t slot = cycle % 2;
   for (auto &pair : map_) {
     pair.second.state[slot] = GRAPH_STATE_CYCLE_CLEARED;

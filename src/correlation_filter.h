@@ -53,8 +53,6 @@ public:
   // of buffers is delivered in one go.
   static constexpr uint64_t kNeverSeenTimeoutNs = 10'000'000'000ULL;
 
-  GraphCorrelationMap();
-
   void insert(uint32_t correlation_id);
   void cycle_start(uint32_t cycle);
   bool check_and_mark_seen(uint32_t correlation_id, uint32_t cycle);
@@ -63,7 +61,6 @@ public:
 
 private:
   std::unordered_map<uint32_t, GraphCorrelationEntry> map_;
-  uint32_t current_cycle_;
   mutable std::mutex mutex_;
 };
 
