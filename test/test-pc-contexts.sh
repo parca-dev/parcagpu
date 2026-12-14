@@ -12,6 +12,11 @@
 #   3. Context 3's sampler owned by another process (MOCK_PC_UNKNOWN_CTX):
 #      GetData returns CUPTI_ERROR_UNKNOWN; we must stop and never restart it.
 #
+# In every case no context may be set up for PC sampling (cuptiPCSamplingEnable)
+# inside its CONTEXT_CREATED callback, where the driver holds its context lock
+# and CUPTI's dlopen of libnvperf_host can deadlock against another thread's
+# dlopen.
+#
 # Windows still open when the harness exits are expected (the mock never
 # fires CONTEXT_DESTROY_STARTING), so still_started is bounded by threads.
 #
@@ -59,12 +64,12 @@ run() {
   echo "$name: ${line#*summary: }"
 }
 
-run "1 thread, 8 ctx " 1 starts\>=5 bad_starts=0 bad_stops=0 still_started\<=1 \
+run "1 thread, 8 ctx " 1 starts\>=5 enables_in_context_created=0 bad_starts=0 bad_stops=0 still_started\<=1 \
   -- --num-gpus=8
-run "8 threads, 8 ctx" 8 starts\>=5 bad_starts=0 bad_stops=0 max_concurrent\>=2 still_started\<=8 \
+run "8 threads, 8 ctx" 8 starts\>=5 enables_in_context_created=0 bad_starts=0 bad_stops=0 max_concurrent\>=2 still_started\<=8 \
   -- --num-gpus=8
 MOCK_PC_UNKNOWN_CTX=3 \
-run "ctx 3 unavailable" 8 bad_starts=0 bad_stops=0 unknown_ctx_starts\<=1 getdata_unknown\<=8 \
+run "ctx 3 unavailable" 8 enables_in_context_created=0 bad_starts=0 bad_stops=0 unknown_ctx_starts\<=1 getdata_unknown\<=8 \
   -- --num-gpus=8
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAILED"; exit 1; }

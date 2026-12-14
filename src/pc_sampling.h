@@ -171,7 +171,6 @@ public:
   void emitMetadata();
 
   void collectData(CUcontext context);
-  void collectAllData();
   // Stops, drains and disables PC sampling on `context`. False if the gate
   // didn't close; nothing was done then.
   bool finalize(CUcontext context);
@@ -200,7 +199,7 @@ private:
   // GetData), reset by prepare() before their next window.
   proton::ThreadSafeSet<uint32_t> contextNeedsReset;
 
-  // Plain vector of initialized context IDs for iteration in collectAllData.
+  // Initialized context IDs, for applyAgentConfig to iterate.
   // Protected by contextMutex.
   std::vector<uint32_t> initializedContextIds;
   // Contexts with PC sampling enabled. While any is, CONCURRENT_KERNEL
@@ -231,6 +230,9 @@ private:
   proton::ThreadSafeMap<uint32_t, uint64_t> contextRearmGen;
   std::mutex reconfigMutex{}; // one prepare() re-configures at a time
   std::mutex pcSamplingMutex{};
+  // Never held across a CUPTI PC sampling call: module load callbacks take
+  // it, possibly on a thread inside dlopen that holds the loader lock, and
+  // the first cuptiPCSamplingEnable waits for that lock.
   std::mutex contextMutex{};
 
   // Contiguous stall reason map for USDT probe emission.

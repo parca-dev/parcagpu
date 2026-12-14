@@ -214,17 +214,6 @@ getSassToSourceCorrelation(const char *functionName, uint64_t pcOffset,
                          dirNameStr);
 }
 
-// Double-checked locking helper
-template <typename CheckFn, typename ActionFn>
-void doubleCheckedLock(CheckFn check, std::mutex &mutex, ActionFn action) {
-  if (check()) {
-    std::lock_guard<std::mutex> lock(mutex);
-    if (check()) {
-      action();
-    }
-  }
-}
-
 // Helper to get PARCAGPU's custom sampling frequency from environment
 uint32_t getGPUSamplingFrequency() {
   // Default frequency for PARCAGPU is 20 (Proton uses 10)
@@ -596,117 +585,114 @@ bool PCSampling::cachedContextId(CUcontext context, uint32_t *contextId) {
   return true;
 }
 
+// Called by prepare(), with reconfigMutex held, so one at a time. Holds no
+// other lock of ours across its CUPTI calls: the first cuptiPCSamplingEnable
+// in the process dlopens libnvperf_host, which waits for the dynamic loader's
+// lock, and the thread holding that (inside dlopen, running a constructor)
+// may be waiting for contextMutex in a module load callback.
 void PCSampling::initialize(CUcontext context, uint32_t factor,
                             uint32_t hwBufferMB) {
   uint32_t contextId = 0;
   proton::cupti::getContextId<true>(context, &contextId);
   contextIds[context] = contextId;
+  if (contextInitialized.contain(contextId) || contextFailed.contain(contextId))
+    return;
 
-  doubleCheckedLock(
-      [&]() {
-        return !contextInitialized.contain(contextId) &&
-               !contextFailed.contain(contextId);
-      },
-      contextMutex,
-      [&]() {
-        // enablePCSampling can fail due to insufficient permissions
-        // (ERR_NVGPUCTRPERM). Catch and degrade gracefully.
-        CUpti_PCSamplingEnableParams enableParams = {
-            /*size=*/CUpti_PCSamplingEnableParamsSize,
-            /*pPriv=*/NULL,
-            /*ctx=*/context,
-        };
-        auto result = proton::cupti::pcSamplingEnable<false>(&enableParams);
-        if (result != CUPTI_SUCCESS) {
-          PLOG_WARN(result, kLogComponent,
-                    "PC sampling unavailable on context %u: "
-                    "cuptiPCSamplingEnable failed: %d. This may be a "
-                    "permission issue (needs root, CAP_SYS_ADMIN or "
-                    "NVreg_RestrictProfilingToAdminUsers=0)",
-                    contextId, result);
-          contextFailed.insert(contextId);
-          agentCtlSetPCState(context, PARCAGPU_PC_UNAVAILABLE);
-          return;
-        }
+  // enablePCSampling can fail due to insufficient permissions
+  // (ERR_NVGPUCTRPERM). Catch and degrade gracefully.
+  CUpti_PCSamplingEnableParams enableParams = {
+      /*size=*/CUpti_PCSamplingEnableParamsSize,
+      /*pPriv=*/NULL,
+      /*ctx=*/context,
+  };
+  auto result = proton::cupti::pcSamplingEnable<false>(&enableParams);
+  if (result != CUPTI_SUCCESS) {
+    PLOG_WARN(result, kLogComponent,
+              "PC sampling unavailable on context %u: "
+              "cuptiPCSamplingEnable failed: %d. This may be a "
+              "permission issue (needs root, CAP_SYS_ADMIN or "
+              "NVreg_RestrictProfilingToAdminUsers=0)",
+              contextId, result);
+    contextFailed.insert(contextId);
+    agentCtlSetPCState(context, PARCAGPU_PC_UNAVAILABLE);
+    return;
+  }
 
-        auto *configData = getConfigureData(contextId);
-        try {
-          configData->initialize(context, factor, hwBufferMB);
-        } catch (const std::exception &e) {
-          // E.g. a CUPTI older than the driver (a container's CUDA 12
-          // libraries on a CUDA 13 host): don't leave it enabled, unusable
-          // and owning the GPU's sampler.
-          PLOG_WARN(0, kLogComponent,
-                    "PC sampling unavailable on context %u: configuring it "
-                    "failed: %s",
-                    contextId, e.what());
-          disablePCSampling(context);
-          contextIdToConfigureData.erase(contextId);
-          contextFailed.insert(contextId);
-          agentCtlSetPCState(context, PARCAGPU_PC_UNAVAILABLE);
-          return;
-        }
+  auto *configData = getConfigureData(contextId);
+  try {
+    configData->initialize(context, factor, hwBufferMB);
+  } catch (const std::exception &e) {
+    // E.g. a CUPTI older than the driver (a container's CUDA 12
+    // libraries on a CUDA 13 host): don't leave it enabled, unusable
+    // and owning the GPU's sampler.
+    PLOG_WARN(0, kLogComponent,
+              "PC sampling unavailable on context %u: configuring it "
+              "failed: %s",
+              contextId, e.what());
+    disablePCSampling(context);
+    contextIdToConfigureData.erase(contextId);
+    contextFailed.insert(contextId);
+    agentCtlSetPCState(context, PARCAGPU_PC_UNAVAILABLE);
+    return;
+  }
 
-        // Build contiguous stall reason map for USDT probe emission.
-        stallReasonMap.build(configData->numStallReasons,
-                             configData->stallReasonIndices,
-                             configData->stallReasonNames);
-        // A tracer that attached before this context was set up (always, for
-        // a context set up on an agent's grant) has had no map yet: emit it
-        // at the next emitMetadata(), as on a join.
-        prevStallSem.store(0, std::memory_order_release);
+  // Build contiguous stall reason map for USDT probe emission.
+  stallReasonMap.build(configData->numStallReasons,
+                       configData->stallReasonIndices,
+                       configData->stallReasonNames);
+  // A tracer that attached before this context was set up (always, for
+  // a context set up on an agent's grant) has had no map yet: emit it
+  // at the next emitMetadata(), as on a join.
+  prevStallSem.store(0, std::memory_order_release);
 
-        contextInitialized.insert(contextId);
-        initializedContextIds.push_back(contextId);
-        holdKernelActivity();
-        PLOG_INFO(kLogComponent,
-                  "PC sampling initialized (serialized mode) for context %u",
-                  contextId);
+  // Capture per-device config so the agent can convert PC sample counts
+  // to nanoseconds. cuCtxGetDevice reads the current context; the
+  // CUPTI ENTER callback that drove us here ran with `context` current.
+  CUdevice dev = 0;
+  int clockKHz = 0;
+  int smCount = 0;
+  proton::cuda::ctxGetDevice<false>(&dev);
+  proton::cuda::deviceGetAttribute<false>(&clockKHz,
+                                          CU_DEVICE_ATTRIBUTE_CLOCK_RATE, dev);
+  proton::cuda::deviceGetAttribute<false>(
+      &smCount, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev);
+  // Stash on the ConfigureData too, since processPCSamplingData may
+  // run on a different thread where `context` isn't current — a
+  // context's device never changes, so this stays valid forever.
+  configData->device = (uint32_t)dev;
+  // Report the period CUPTI really samples at. If it can't be read,
+  // send no gpu_config rather than a wrong one: the agent then keeps
+  // the (correct) raw sample counts and only lacks the ns conversion.
+  const uint32_t applied = readSamplingPeriod(context);
 
-        // Capture per-device config so the agent can convert PC sample counts
-        // to nanoseconds. cuCtxGetDevice reads the current context; the
-        // CUPTI ENTER callback that drove us here ran with `context` current.
-        // contextMutex is already held by doubleCheckedLock above, so push
-        // into loadedConfigs without re-locking (std::mutex is not recursive).
-        CUdevice dev = 0;
-        int clockKHz = 0;
-        int smCount = 0;
-        proton::cuda::ctxGetDevice<false>(&dev);
-        proton::cuda::deviceGetAttribute<false>(
-            &clockKHz, CU_DEVICE_ATTRIBUTE_CLOCK_RATE, dev);
-        proton::cuda::deviceGetAttribute<false>(
-            &smCount, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev);
-        // Stash on the ConfigureData too, since processPCSamplingData may
-        // run on a different thread where `context` isn't current — a
-        // context's device never changes, so this stays valid forever.
-        configData->device = (uint32_t)dev;
-        // Report the period CUPTI really samples at. If it can't be read,
-        // send no gpu_config rather than a wrong one: the agent then keeps
-        // the (correct) raw sample counts and only lacks the ns conversion.
-        const uint32_t applied = readSamplingPeriod(context);
-        if (applied == 0) {
-          PLOG_WARN(0, kLogComponent,
-                    "could not read the PC sampling period of device %u; "
-                    "gpu_config not emitted",
-                    (uint32_t)dev);
-          return;
-        }
-        const uint64_t emittedNs = emitMetadataNowNs();
-        fireGpuConfig((uint32_t)dev, applied, (uint32_t)clockKHz,
-                      (uint32_t)smCount);
-        agentCtlSetFactor(context, applied);
-        // Re-initialization (OOM recovery, a new factor) replaces the
-        // device's entry.
-        GpuConfig cfg{(uint32_t)dev, applied, (uint32_t)clockKHz,
-                      (uint32_t)smCount, emittedNs};
-        auto it = std::find_if(
-            loadedConfigs.begin(), loadedConfigs.end(),
-            [&](const GpuConfig &c) { return c.dev == (uint32_t)dev; });
-        if (it != loadedConfigs.end())
-          *it = cfg;
-        else
-          loadedConfigs.push_back(cfg);
-      });
+  std::lock_guard<std::mutex> lock(contextMutex);
+  contextInitialized.insert(contextId);
+  initializedContextIds.push_back(contextId);
+  holdKernelActivity();
+  PLOG_INFO(kLogComponent,
+            "PC sampling initialized (serialized mode) for context %u",
+            contextId);
+  if (applied == 0) {
+    PLOG_WARN(0, kLogComponent,
+              "could not read the PC sampling period of device %u; "
+              "gpu_config not emitted",
+              (uint32_t)dev);
+    return;
+  }
+  const uint64_t emittedNs = emitMetadataNowNs();
+  fireGpuConfig((uint32_t)dev, applied, (uint32_t)clockKHz, (uint32_t)smCount);
+  agentCtlSetFactor(context, applied);
+  // Re-initialization (OOM recovery, a new factor) replaces the
+  // device's entry.
+  GpuConfig cfg{(uint32_t)dev, applied, (uint32_t)clockKHz, (uint32_t)smCount,
+                emittedNs};
+  auto it =
+      std::find_if(loadedConfigs.begin(), loadedConfigs.end(),
+                   [&](const GpuConfig &c) { return c.dev == (uint32_t)dev; });
+  if (it != loadedConfigs.end())
+    *it = cfg;
+  else
+    loadedConfigs.push_back(cfg);
 }
 
 bool PCSampling::start(CUcontext context, uint64_t gapNs, uint64_t windowNs) {
@@ -1200,31 +1186,6 @@ void PCSampling::collectData(CUcontext context) {
   } while (configureData->outputData.remainingNumPcs > 0);
 }
 
-void PCSampling::collectAllData() {
-  std::lock_guard<std::mutex> lock(contextMutex);
-  for (auto contextId : initializedContextIds) {
-    auto result = contextIdToConfigureData.find(contextId);
-    if (!result) {
-      PLOG_DEBUG(kLogComponent,
-                 "Context %u in initializedContextIds but not in map, "
-                 "skipping",
-                 contextId);
-      continue;
-    }
-    auto *configureData = &result->get();
-    PLOG_TRACE(kLogComponent, "Draining PC sampling data for context %u",
-               contextId);
-    // Fetch and drain all pending data from CUPTI.
-    do {
-      if (getPCSamplingData(configureData->context,
-                            &configureData->outputData) != CUPTI_SUCCESS) {
-        break;
-      }
-      processPCSamplingData(configureData);
-    } while (configureData->outputData.remainingNumPcs > 0);
-  }
-}
-
 bool PCSampling::finalize(CUcontext context) {
   uint32_t contextId = 0;
   proton::cupti::getContextId<true>(context, &contextId);
@@ -1239,17 +1200,18 @@ bool PCSampling::finalize(CUcontext context) {
     return true;
   }
 
-  // Hold contextMutex for the entire finalize to prevent collectAllData
-  // from racing with us (it iterates initializedContextIds under this lock).
-  std::lock_guard<std::mutex> lock(contextMutex);
-
   PLOG_DEBUG(kLogComponent, "Finalizing PC sampling for context %p", context);
 
-  // Remove from iteration list first so collectAllData won't touch this context
-  initializedContextIds.erase(std::remove(initializedContextIds.begin(),
-                                          initializedContextIds.end(),
-                                          contextId),
-                              initializedContextIds.end());
+  // Remove from the list first, so applyAgentConfig won't pick this context.
+  // contextMutex is not held across the CUPTI calls below: a module
+  // load callback takes it, and those calls can wait for other threads.
+  {
+    std::lock_guard<std::mutex> lock(contextMutex);
+    initializedContextIds.erase(std::remove(initializedContextIds.begin(),
+                                            initializedContextIds.end(),
+                                            contextId),
+                                initializedContextIds.end());
+  }
 
   // Stop sampling if it was started on this context (and only then: other
   // contexts may be sampling too).
@@ -1278,7 +1240,8 @@ bool PCSampling::finalize(CUcontext context) {
 
   contextIdToConfigureData.erase(contextId);
   contextInitialized.erase(contextId);
-  releaseKernelActivity(); // contextMutex held (above)
+  std::lock_guard<std::mutex> lock(contextMutex);
+  releaseKernelActivity();
   return true;
 }
 

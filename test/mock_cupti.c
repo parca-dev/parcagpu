@@ -286,6 +286,12 @@ static int __pc_unknown_ctx = -1;
 static int __pc_unknown_ctx_starts;
 // Sampling period set per context (0 = not set).
 static uint32_t __pc_period[MOCK_MAX_CTX + 1];
+// cuptiPCSamplingEnable calls made inside a CONTEXT_CREATED callback. Real
+// CUPTI's first enable dlopens libnvperf_host there, while the driver holds
+// its context lock, which deadlocks against a thread inside dlopen whose
+// constructor creates a context.
+static __thread int __in_context_created;
+static int __pc_enables_in_context_created;
 
 // MOCK_PC_STATE_FILE=<path>: a shared mapping of the per-context state, for
 // tests that watch it from outside the process: for each context index i
@@ -364,14 +370,17 @@ void __mock_pc_report(void) {
   fprintf(stderr,
           "[MOCK_CUPTI] pc_sampling summary: starts=%d stops=%d "
           "bad_starts=%d bad_stops=%d max_concurrent=%d still_started=%d "
-          "getdata_unknown=%d unknown_ctx_starts=%d\n",
+          "getdata_unknown=%d unknown_ctx_starts=%d "
+          "enables_in_context_created=%d\n",
           __pc_starts, __pc_stops, __pc_bad_starts, __pc_bad_stops,
           __pc_max_started, __pc_cur_started, __pc_getdata_unknown,
-          __pc_unknown_ctx_starts);
+          __pc_unknown_ctx_starts, __pc_enables_in_context_created);
 }
 
 CUptiResult cuptiPCSamplingEnable(CUpti_PCSamplingEnableParams *params) {
   __pc_state_enabled(params->ctx, 1);
+  if (__in_context_created)
+    __atomic_fetch_add(&__pc_enables_in_context_created, 1, __ATOMIC_RELAXED);
   fprintf(stderr, "[MOCK_CUPTI] cuptiPCSamplingEnable()\n");
   return CUPTI_SUCCESS;
 }
@@ -650,9 +659,11 @@ void __mock_cupti_fire_resource_callbacks(int num_contexts) {
   for (int c = 1; c <= num_contexts && c <= MOCK_MAX_CTX; c++) {
     memset(&resData, 0, sizeof(resData));
     resData.context = (CUcontext)(uintptr_t)c;
+    __in_context_created = 1;
     __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
                                  CUPTI_CB_DOMAIN_RESOURCE,
                                  CUPTI_CBID_RESOURCE_CONTEXT_CREATED, &resData);
+    __in_context_created = 0;
   }
   memset(&resData, 0, sizeof(resData));
   resData.context = (CUcontext)(uintptr_t)0x1;
