@@ -605,9 +605,6 @@ static void blockingExit(CUpti_CallbackDomain domain, CUpti_CallbackId cbid,
              "cuda_blocking_call: cbid=%d dev=%u duration=%luns "
              "weight=%luns",
              signedCbid, deviceId, duration, weight);
-  // Keep signedCbid in a register at the probe: the compiler may otherwise
-  // pass it as a bare stack slot ([sp]), which bpftrace misreads on arm64.
-  asm volatile("" : "+r"(signedCbid));
   PARCAGPU_CUDA_BLOCKING_CALL(startNs, endNs, signedCbid, deviceId, weight);
 }
 
