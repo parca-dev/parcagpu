@@ -1438,10 +1438,10 @@ private:
     try {
       auto &profiler = CuptiProfiler::instance();
 
-      // Not from resource callbacks: they run inside the driver, where
-      // applying a change can't close the gate.
-      if (domain != CUPTI_CB_DOMAIN_RESOURCE)
-        parcagpu::agentCtlPoll();
+      // Agent configuration changes are applied on the release thread only
+      // (agentCtlStart): applying one can disable PC sampling, which waits
+      // for the GPU, and an application thread must not wait for that, nor
+      // for the thread applying it.
 
       if (domain == CUPTI_CB_DOMAIN_RESOURCE) {
         const CUpti_ResourceData *resData =
