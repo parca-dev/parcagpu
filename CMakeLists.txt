@@ -146,6 +146,10 @@ target_link_libraries(parcagpucupti
     dl
     pthread
 )
+# Bind every import at load time. A lazy PLT binding made from a CUPTI or
+# driver callback can take the dynamic loader's lock (glibc add_dependency),
+# which deadlocks against a thread inside dlopen that calls into CUDA.
+target_link_options(parcagpucupti PRIVATE -Wl,-z,now)
 
 # Set output directory
 set_target_properties(parcagpucupti PROPERTIES
@@ -209,6 +213,31 @@ if(BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
+    # LD_PRELOAD shim counting loader-lock calls from callbacks
+    # (test-loader-lock.sh).
+    add_library(loader_lock_guard SHARED
+        test/loader_lock_guard.c
+    )
+    target_link_libraries(loader_lock_guard dl)
+    set_target_properties(loader_lock_guard PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+    )
+
+    # Forks after initialization and exits the child (fork-exit test).
+    add_executable(test_fork_exit
+        test/test_fork_exit.c
+    )
+    target_link_libraries(test_fork_exit
+        dl
+        -Wl,--no-as-needed
+        cuda_mock
+        cupti_mock
+        -Wl,--as-needed
+    )
+    set_target_properties(test_fork_exit PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     # Create libcuda.so.1 symlink for test (Proton expects libcuda.so.1)
     add_custom_command(TARGET cuda_mock POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E create_symlink
@@ -248,6 +277,17 @@ if(BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     set_target_properties(test_correlation_filter_expiry PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    add_executable(test_graph_map_expiry
+        test/test_graph_map_expiry.cpp
+        src/correlation_filter.cpp
+    )
+    target_include_directories(test_graph_map_expiry PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    set_target_properties(test_graph_map_expiry PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
@@ -361,6 +401,8 @@ if(BUILD_TESTS)
         COMMAND ${PARCAGPU_TEST_BIN}/test_callback_name)
     parcagpu_test(correlation-filter-expiry LABELS unit
         COMMAND ${PARCAGPU_TEST_BIN}/test_correlation_filter_expiry)
+    parcagpu_test(graph-map-expiry LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_graph_map_expiry)
     parcagpu_test(nvtx LABELS unit
         ENV PARCAGPU_TEST_LIB=${PARCAGPU_TEST_LIB}
         COMMAND ${PARCAGPU_TEST_BIN}/test_nvtx)
@@ -376,6 +418,10 @@ if(BUILD_TESTS)
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-graph-rate-limit.sh)
     parcagpu_test(pc-contexts LABELS mock
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-pc-contexts.sh)
+    parcagpu_test(loader-lock LABELS mock
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-loader-lock.sh)
+    parcagpu_test(fork-exit LABELS mock TIMEOUT 30
+        COMMAND ${PARCAGPU_TEST_BIN}/test_fork_exit ${PARCAGPU_TEST_LIB})
     find_program(GO_EXECUTABLE go)
     if(GO_EXECUTABLE)
         add_test(NAME agent-ctl COMMAND ${GO_EXECUTABLE} test -count=1 ./...

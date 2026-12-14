@@ -116,10 +116,15 @@ CUptiResult cuptiEnableCallback(uint32_t enable,
   return CUPTI_SUCCESS;
 }
 
+// The process that registered the activity callbacks, where CUPTI's worker
+// thread runs. A fork() child has no such thread.
+static pid_t __activity_pid;
+
 CUptiResult
 cuptiActivityRegisterCallbacks(CUpti_BufferRequestFunc funcBufferRequested,
                                CUpti_BufferCompletedFunc funcBufferCompleted) {
   fprintf(stderr, "[MOCK_CUPTI] cuptiActivityRegisterCallbacks()\n");
+  __activity_pid = getpid();
   __cupti_buffer_requested_callback = funcBufferRequested;
   __cupti_buffer_completed_callback = funcBufferCompleted;
   return CUPTI_SUCCESS;
@@ -132,6 +137,15 @@ CUptiResult cuptiActivityEnable(CUpti_ActivityKind kind) {
 
 CUptiResult cuptiActivityFlushAll(uint32_t flag) {
   fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushAll(flag=%u)\n", flag);
+  // CUPTI waits for its worker thread to do the flush. In a fork() child of
+  // the process that set CUPTI up that thread doesn't exist, and the wait
+  // never ends.
+  if (__activity_pid && getpid() != __activity_pid) {
+    fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushAll in a forked child: "
+                    "waiting forever, as CUPTI does\n");
+    for (;;)
+      pause();
+  }
   // Don't actually call any callbacks during flush to avoid issues during
   // cleanup
   (void)flag;
@@ -286,6 +300,12 @@ static int __pc_unknown_ctx = -1;
 static int __pc_unknown_ctx_starts;
 // Sampling period set per context (0 = not set).
 static uint32_t __pc_period[MOCK_MAX_CTX + 1];
+// cuptiPCSamplingEnable calls made inside a CONTEXT_CREATED callback. Real
+// CUPTI's first enable dlopens libnvperf_host there, while the driver holds
+// its context lock, which deadlocks against a thread inside dlopen whose
+// constructor creates a context.
+static __thread int __in_context_created;
+static int __pc_enables_in_context_created;
 
 // MOCK_PC_STATE_FILE=<path>: a shared mapping of the per-context state, for
 // tests that watch it from outside the process: for each context index i
@@ -364,14 +384,17 @@ void __mock_pc_report(void) {
   fprintf(stderr,
           "[MOCK_CUPTI] pc_sampling summary: starts=%d stops=%d "
           "bad_starts=%d bad_stops=%d max_concurrent=%d still_started=%d "
-          "getdata_unknown=%d unknown_ctx_starts=%d\n",
+          "getdata_unknown=%d unknown_ctx_starts=%d "
+          "enables_in_context_created=%d\n",
           __pc_starts, __pc_stops, __pc_bad_starts, __pc_bad_stops,
           __pc_max_started, __pc_cur_started, __pc_getdata_unknown,
-          __pc_unknown_ctx_starts);
+          __pc_unknown_ctx_starts, __pc_enables_in_context_created);
 }
 
 CUptiResult cuptiPCSamplingEnable(CUpti_PCSamplingEnableParams *params) {
   __pc_state_enabled(params->ctx, 1);
+  if (__in_context_created)
+    __atomic_fetch_add(&__pc_enables_in_context_created, 1, __ATOMIC_RELAXED);
   fprintf(stderr, "[MOCK_CUPTI] cuptiPCSamplingEnable()\n");
   return CUPTI_SUCCESS;
 }
@@ -650,9 +673,11 @@ void __mock_cupti_fire_resource_callbacks(int num_contexts) {
   for (int c = 1; c <= num_contexts && c <= MOCK_MAX_CTX; c++) {
     memset(&resData, 0, sizeof(resData));
     resData.context = (CUcontext)(uintptr_t)c;
+    __in_context_created = 1;
     __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
                                  CUPTI_CB_DOMAIN_RESOURCE,
                                  CUPTI_CBID_RESOURCE_CONTEXT_CREATED, &resData);
+    __in_context_created = 0;
   }
   memset(&resData, 0, sizeof(resData));
   resData.context = (CUcontext)(uintptr_t)0x1;
@@ -671,9 +696,28 @@ void __mock_cupti_fire_resource_callbacks(int num_contexts) {
     modData.cubinSize = sizeof(fake);
   }
   resData.resourceDescriptor = &modData;
+  // Inside cuModuleLoad, as the driver does for a module loaded from a file.
+  CUmodule module = NULL;
+  cuModuleLoad_params loadParams = {&module, "/proc/self/exe"};
+  CUpti_CallbackData loadCb;
+  memset(&loadCb, 0, sizeof(loadCb));
+  loadCb.functionParams = &loadParams;
+  loadCb.context = resData.context;
+  int loadEnabled = __mock_cupti_is_callback_enabled(
+      CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuModuleLoad);
+  loadCb.callbackSite = CUPTI_API_ENTER;
+  if (loadEnabled)
+    __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
+                                 CUPTI_CB_DOMAIN_DRIVER_API,
+                                 CUPTI_DRIVER_TRACE_CBID_cuModuleLoad, &loadCb);
   __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
                                CUPTI_CB_DOMAIN_RESOURCE,
                                CUPTI_CBID_RESOURCE_MODULE_LOADED, &resData);
+  loadCb.callbackSite = CUPTI_API_EXIT;
+  if (loadEnabled)
+    __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
+                                 CUPTI_CB_DOMAIN_DRIVER_API,
+                                 CUPTI_DRIVER_TRACE_CBID_cuModuleLoad, &loadCb);
 }
 
 CUptiResult cuptiActivityDisable(CUpti_ActivityKind kind) {

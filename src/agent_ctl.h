@@ -25,19 +25,21 @@ bool agentCtlReady();
 // configuration current, and stop whatever it no longer allows, before it
 // returns true; the change is acked after. False: not done yet (the PC
 // sampling gate didn't close); later polls apply it again, without an ack
-// until it's done. Called from agentCtlPoll.
+// until it's done. Called from agentCtlPoll, on the release thread.
 using AgentApplyFn = bool (*)(const std::function<void()> &commit);
 
-// Sets the apply function and starts the release thread: every 100 ms it does
-// what a CUDA callback would, so a change (above all, giving up a GPU) takes
-// effect even while the application makes no CUDA calls.
+// Sets the apply function and starts the release thread: every 100 ms it picks
+// up and applies the agent's configuration, so a change (above all, giving up
+// a GPU) takes effect even while the application makes no CUDA calls. Only
+// this thread applies changes: applying one may wait for the GPU (disabling
+// PC sampling), which an application thread must not do.
 void agentCtlStart(AgentApplyFn apply);
 
 // Stops the release thread. Call before tearing down.
 void agentCtlShutdown();
 
-// Picks up a new configuration from the agent. Call at the top of every
-// CUPTI callback: two loads when nothing changed.
+// Picks up a new configuration from the agent and applies it. The release
+// thread calls it every tick.
 void agentCtlPoll();
 
 // Turns the configuration off once the agent's lease has expired, and back on

@@ -86,7 +86,20 @@ thread_local uint32_t runtimeEnterCorrelationId = 0;
 // resource record has no filename, so carry that optional hint across the
 // synchronous call. Canonicalize in the application's cwd/mount namespace.
 // Data/DataEx, JIT linking and deferred loads deliberately have no path hint.
-thread_local std::vector<std::string> moduleLoadPaths;
+// realpath() results by nesting depth, freed at the call's EXIT. Only
+// trivially destructible thread_locals on callback paths: the first use of
+// one with a destructor registers it through __cxa_thread_atexit, which
+// takes the dynamic loader's lock (see resolveDispatch in initialize()).
+constexpr int kMaxModuleLoadDepth = 4;
+thread_local char *moduleLoadPaths[kMaxModuleLoadDepth];
+thread_local int moduleLoadDepth = 0;
+
+static const char *currentModuleLoadPath() {
+  const int d = moduleLoadDepth;
+  if (d == 0 || d > kMaxModuleLoadDepth || !moduleLoadPaths[d - 1])
+    return "";
+  return moduleLoadPaths[d - 1];
+}
 
 uint32_t currentRuntimeCorrelationId() { return runtimeEnterCorrelationId; }
 
@@ -845,6 +858,7 @@ public:
     }
 
     PLOG_DEBUG(kLogComponent, "Starting initialization");
+    initPid = getpid();
 
     loadCupti();
     if (!proton::cupti::ExternLibCupti::lib) {
@@ -853,6 +867,14 @@ public:
       initialized = false;
       return false;
     }
+
+    // Look up every CUPTI and driver function parcagpu calls now, before
+    // any callback can run. A first call looks its function up with dlsym
+    // (and dlopen), which take the dynamic loader's lock; from a callback,
+    // where CUPTI or the driver holds a lock of its own, that deadlocks
+    // against a thread inside dlopen whose constructor calls into CUDA.
+    if (int missing = proton::resolveDispatch())
+      PLOG_DEBUG(kLogComponent, "%d CUPTI/driver functions not found", missing);
 
     parcagpu::agentCtlInit();
 
@@ -984,6 +1006,11 @@ public:
     if (!initialized.exchange(false)) {
       return; // Already cleaned up
     }
+    // A fork() child inherits this handler but not CUPTI's threads: a flush
+    // there waits forever for CUPTI's worker. CUPTI can't run in the child,
+    // and the parent still owns the session, so there is nothing to clean up.
+    if (getpid() != initPid)
+      return;
 
     PLOG_DEBUG(kLogComponent, "Cleanup started");
 
@@ -1058,6 +1085,7 @@ public:
 
 private:
   std::atomic<bool> initialized{false};
+  pid_t initPid = 0; // the process that set CUPTI up; see cleanup()
   bool pcSamplingEnabled = false;
   bool kernelActivityEnabled = false; // CONCURRENT_KERNEL activity
 
@@ -1439,10 +1467,10 @@ private:
     try {
       auto &profiler = CuptiProfiler::instance();
 
-      // Not from resource callbacks: they run inside the driver, where
-      // applying a change can't close the gate.
-      if (domain != CUPTI_CB_DOMAIN_RESOURCE)
-        parcagpu::agentCtlPoll();
+      // Agent configuration changes are applied on the release thread only
+      // (agentCtlStart): applying one can disable PC sampling, which waits
+      // for the GPU, and an application thread must not wait for that, nor
+      // for the thread applying it.
 
       if (domain == CUPTI_CB_DOMAIN_RESOURCE) {
         const CUpti_ResourceData *resData =
@@ -1465,9 +1493,8 @@ private:
           if (modData && modData->pCubin && modData->cubinSize > 0) {
             PLOG_DEBUG(kLogComponent, "Module loaded: cubin=%p size=%zu",
                        modData->pCubin, modData->cubinSize);
-            profiler.pcSampling.loadModule(
-                modData->pCubin, modData->cubinSize,
-                moduleLoadPaths.empty() ? "" : moduleLoadPaths.back());
+            profiler.pcSampling.loadModule(modData->pCubin, modData->cubinSize,
+                                           currentModuleLoadPath());
           }
           break;
         }
@@ -1486,14 +1513,14 @@ private:
         case CUPTI_CBID_RESOURCE_CONTEXT_CREATED: {
           CUcontext ctx = resData->context;
           PLOG_DEBUG(kLogComponent, "Context created: %p", ctx);
-          // Under agent control a context is set up for PC sampling only once
-          // its device is granted (PCSampling::prepare), as on a GB10 the first
-          // process to enable it owns the GPU's sampler.
-          if (profiler.pcSampling.envSampling && !agentCtlConfig().active) {
-            // Inside the driver, with the new context not yet in use.
-            parcagpu::gate::Bypass bypass;
-            profiler.pcSampling.initialize(ctx, 0, 0);
-          }
+          // Not set up for PC sampling here: the first launch that may sample
+          // in it does that (PCSampling::prepare), before the launch. Here
+          // the driver holds its context lock, and cuptiPCSamplingEnable
+          // dlopens libnvperf_host, which takes the dynamic loader's lock: a
+          // thread inside dlopen whose constructor creates a context would
+          // deadlock against it. Under agent control a context is set up
+          // only once its device is granted, as on a GB10 the first process
+          // to enable it owns the GPU's sampler.
           break;
         }
         case CUPTI_CBID_RESOURCE_CONTEXT_DESTROY_STARTING: {
@@ -1519,10 +1546,17 @@ private:
             char *path = params && params->fname
                              ? realpath(params->fname, nullptr)
                              : nullptr;
-            moduleLoadPaths.emplace_back(path ? path : "");
-            free(path);
-          } else if (!moduleLoadPaths.empty()) {
-            moduleLoadPaths.pop_back();
+            if (moduleLoadDepth < kMaxModuleLoadDepth)
+              moduleLoadPaths[moduleLoadDepth] = path;
+            else
+              free(path);
+            moduleLoadDepth++;
+          } else if (moduleLoadDepth > 0) {
+            moduleLoadDepth--;
+            if (moduleLoadDepth < kMaxModuleLoadDepth) {
+              free(moduleLoadPaths[moduleLoadDepth]);
+              moduleLoadPaths[moduleLoadDepth] = nullptr;
+            }
           }
           return;
         }
