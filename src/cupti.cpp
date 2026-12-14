@@ -13,6 +13,7 @@
 #include <string>
 #include <time.h>
 #include <unistd.h>
+#include <vector>
 
 // USDT probes — must come before any header that might include <sys/sdt.h>,
 // so that _SDT_HAS_SEMAPHORES is defined first.
@@ -771,36 +772,59 @@ static int bundledCuptiMajor() {
   return minCC >= 75 ? 13 : 12;
 }
 
+// Versioned CUPTI names to try where no libcupti.so exists, best first:
+// libcupti.so.<preferred>, the major bundledCuptiMajor() picks for the driver
+// and GPUs, then libcupti.so.12 after .13, since CUPTI 12 runs with every
+// driver CUPTI 13 does. CUPTI 13 is never tried on a driver older than CUDA 13.
+static std::vector<std::string> versionedCuptiNames(int preferred) {
+  if (preferred == 13)
+    return {"libcupti.so.13", "libcupti.so.12"};
+  return {"libcupti.so.12"};
+}
+
 // Load libcupti for Proton's dispatch, trying in order:
-//  1. TRITON_CUPTI_LIB_PATH, the explicit override.
+//  1. TRITON_CUPTI_LIB_PATH, the explicit override: libcupti.so, then the
+//     versioned names.
 //  2. libcupti.so.12 or libcupti.so.13 shipped next to this library, picked
 //     for the driver and GPUs. It goes before the system lookup because an
 //     older libcupti.so on the library path silently records nothing on
 //     newer GPUs (parcagpu#24).
 //  3. A libcupti.so the process has already loaded, then LD_LIBRARY_PATH and
-//     ld.so.cache, for builds without the bundled files.
+//     ld.so.cache, for builds without the bundled files; then the versioned
+//     names, for systems that install no unversioned libcupti.so
+//     (parcagpu#36).
 // An application's own libcupti.so.12/.13 (pip wheels) is not reused: CUPTI
 // takes one subscriber per process either way, and in a shared copy the
 // application's later cuptiActivityRegisterCallbacks steals our records.
+// With no CUPTI found, Cupti::lib stays null and parcagpu stays inactive.
 static void loadCupti() {
   using Cupti = proton::cupti::ExternLibCupti;
+  int preferred = bundledCuptiMajor();
+  std::vector<std::string> versioned = versionedCuptiNames(preferred);
+
   std::string overrideDir = proton::getStrEnv(Cupti::pathEnv);
   if (!overrideDir.empty()) {
     std::string path = overrideDir + "/" + Cupti::name;
     Cupti::lib = dlopen(path.c_str(), RTLD_LOCAL | RTLD_LAZY);
+    std::string error = Cupti::lib ? "" : dlerror();
+    for (size_t i = 0; !Cupti::lib && i < versioned.size(); i++) {
+      path = overrideDir + "/" + versioned[i];
+      Cupti::lib = dlopen(path.c_str(), RTLD_LOCAL | RTLD_LAZY);
+    }
     if (Cupti::lib) {
       PLOG_DEBUG(kLogComponent, "Using %s from %s", path.c_str(),
                  Cupti::pathEnv);
       return;
     }
-    PLOG_WARN(0, kLogComponent, "Ignoring %s: %s", Cupti::pathEnv, dlerror());
+    PLOG_WARN(0, kLogComponent, "Ignoring %s: %s", Cupti::pathEnv,
+              error.c_str());
   }
 
   Dl_info info;
   if (dladdr(reinterpret_cast<void *>(&loadCupti), &info) && info.dli_fname) {
     std::string dir = info.dli_fname;
     dir = dir.substr(0, dir.rfind('/') + 1);
-    std::string major = std::to_string(bundledCuptiMajor());
+    std::string major = std::to_string(preferred);
     std::string path = dir + "libcupti.so." + major;
     Cupti::lib = dlopen(path.c_str(), RTLD_LOCAL | RTLD_LAZY);
     if (Cupti::lib) {
@@ -814,11 +838,33 @@ static void loadCupti() {
   Cupti::lib = dlopen(Cupti::name, RTLD_NOLOAD);
   if (!Cupti::lib)
     Cupti::lib = dlopen(Cupti::name, RTLD_LOCAL | RTLD_LAZY);
-  if (Cupti::lib)
+  if (Cupti::lib) {
     PLOG_DEBUG(kLogComponent, "Using system %s", Cupti::name);
-  else
-    PLOG_ERROR(0, kLogComponent, "parcagpu %s inactive: no libcupti found: %s",
-               parcagpu::buildVersion(), dlerror());
+    return;
+  }
+  PLOG_DEBUG(kLogComponent, "No system %s: %s", Cupti::name, dlerror());
+
+  std::string tried = Cupti::name;
+  for (const std::string &name : versioned) {
+    tried += ", " + name;
+    // Loaded already: the application's own copy, which dlopen by name
+    // would return.
+    if (void *own = dlopen(name.c_str(), RTLD_NOLOAD | RTLD_LAZY)) {
+      dlclose(own);
+      tried += " (the application's, not shared)";
+      continue;
+    }
+    Cupti::lib = dlopen(name.c_str(), RTLD_LOCAL | RTLD_LAZY);
+    if (Cupti::lib) {
+      PLOG_INFO(kLogComponent, "Using system %s", name.c_str());
+      return;
+    }
+    PLOG_DEBUG(kLogComponent, "No system %s: %s", name.c_str(), dlerror());
+  }
+  PLOG_ERROR(0, kLogComponent,
+             "parcagpu %s inactive: no libcupti found (tried %s); set %s to "
+             "a CUPTI directory",
+             parcagpu::buildVersion(), tried.c_str(), Cupti::pathEnv);
 }
 
 // CUPTI's PC sampling dlopens "libnvperf_host.so" by name, without an
