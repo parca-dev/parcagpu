@@ -238,6 +238,21 @@ if(BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
+    # Another CUPTI client subscribing after parcagpu (disable test).
+    add_executable(test_disable
+        test/test_disable.c
+    )
+    target_link_libraries(test_disable
+        dl
+        -Wl,--no-as-needed
+        cuda_mock
+        cupti_mock
+        -Wl,--as-needed
+    )
+    set_target_properties(test_disable PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     # Create libcuda.so.1 symlink for test (Proton expects libcuda.so.1)
     add_custom_command(TARGET cuda_mock POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E create_symlink
@@ -396,6 +411,8 @@ if(BUILD_TESTS)
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-loader-lock.sh)
     parcagpu_test(fork-exit LABELS mock TIMEOUT 30
         COMMAND ${PARCAGPU_TEST_BIN}/test_fork_exit ${PARCAGPU_TEST_LIB})
+    parcagpu_test(disable LABELS mock TIMEOUT 30
+        COMMAND ${PARCAGPU_TEST_BIN}/test_disable ${PARCAGPU_TEST_LIB})
     find_program(GO_EXECUTABLE go)
     if(GO_EXECUTABLE)
         add_test(NAME agent-ctl COMMAND ${GO_EXECUTABLE} test -count=1 ./...
