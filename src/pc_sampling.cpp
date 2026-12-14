@@ -1145,6 +1145,21 @@ void PCSampling::collectData(CUcontext context) {
                configureData->pcSamplingData.totalNumPcs,
                configureData->pcSamplingData.remainingNumPcs);
     if (res == CUPTI_SUCCESS) {
+      const auto &out = configureData->outputData;
+      // CUPTI gives PC records only for modules it learned while PC
+      // sampling was enabled on their context; it counts samples in any
+      // other kernel as non-user and drops them. A context whose kernels
+      // were all launched before PC sampling was set up then samples but
+      // reports nothing: say so once, instead of failing silently.
+      if (out.totalNumPcs == 0 && out.nonUsrKernelsTotalSamples > 0 &&
+          !contextNonUserWarned.contain(contextId)) {
+        contextNonUserWarned.insert(contextId);
+        PLOG_WARN(0, kLogComponent,
+                  "PC sampling on context %u: CUPTI attributes none of %lu "
+                  "samples; their kernels' modules loaded before PC sampling "
+                  "was set up, so CUPTI counts them as non-user kernels",
+                  contextId, (unsigned long)out.nonUsrKernelsTotalSamples);
+      }
       processPCSamplingData(configureData);
       continue;
     }
