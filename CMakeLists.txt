@@ -303,6 +303,24 @@ if(BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
+    # Links log.cpp alone, with the USDT probe object it fires.
+    add_executable(test_log_stderr
+        test/test_log_stderr.cpp
+        src/log.cpp
+        src/version.cpp
+    )
+    add_dependencies(test_log_stderr probes_generated parcagpu_version)
+    target_include_directories(test_log_stderr PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(test_log_stderr
+        ${CMAKE_CURRENT_BINARY_DIR}/probes.o
+        pthread
+    )
+    set_target_properties(test_log_stderr PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     add_executable(test_nvtx
         test/test_nvtx.c
     )
@@ -403,6 +421,8 @@ if(BUILD_TESTS)
         COMMAND ${PARCAGPU_TEST_BIN}/test_correlation_filter_expiry)
     parcagpu_test(graph-map-expiry LABELS unit
         COMMAND ${PARCAGPU_TEST_BIN}/test_graph_map_expiry)
+    parcagpu_test(log-stderr LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_log_stderr)
     parcagpu_test(nvtx LABELS unit
         ENV PARCAGPU_TEST_LIB=${PARCAGPU_TEST_LIB}
         COMMAND ${PARCAGPU_TEST_BIN}/test_nvtx)
