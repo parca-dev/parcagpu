@@ -32,6 +32,7 @@ typedef struct {
   uint64_t duration;        // Run for N seconds (default: 5)
   bool stress;              // Stress mode: no sleeps, fire as fast as possible
   int sync_us;              // Per-iteration stream sync blocking time (0 = off)
+  bool no_activities;       // No kernel records for any launch
 } TestConfig;
 
 void print_usage(const char *prog) {
@@ -72,6 +73,9 @@ void print_usage(const char *prog) {
       "  --sync-us=N           After each launch iteration, block N us in a\n");
   fprintf(stderr, "                        stream sync (alternating "
                   "runtime/driver; default: 0)\n");
+  fprintf(stderr, "  --no-activities       Generate no kernel records, as "
+                  "CUPTI with kernel\n"
+                  "                        activity off\n");
   fprintf(stderr, "  --help, -h            Show this help message\n");
   fprintf(stderr, "\nExamples:\n");
   fprintf(stderr, "  # Simple test (backward compatible)\n");
@@ -124,7 +128,8 @@ TestConfig parse_args(int argc, char **argv, const char **lib_path) {
                        .kernel_names = NULL,
                        .duration = 5,
                        .stress = false,
-                       .sync_us = 0};
+                       .sync_us = 0,
+                       .no_activities = false};
 
   // Check for help first (can be first arg)
   for (int i = 1; i < argc; i++) {
@@ -157,6 +162,8 @@ TestConfig parse_args(int argc, char **argv, const char **lib_path) {
       config.stress = true;
     } else if (strncmp(argv[i], "--sync-us=", 10) == 0) {
       config.sync_us = atoi(argv[i] + 10);
+    } else if (strcmp(argv[i], "--no-activities") == 0) {
+      config.no_activities = true;
     } else {
       fprintf(stderr, "Unknown option: %s\n", argv[i]);
       print_usage(argv[0]);
@@ -736,7 +743,7 @@ void *worker_thread(void *arg) {
       // For graph launches, simulate dropped activities (every 100th graph
       // launch) This tests the fallback cleanup logic for entries that never
       // see kernels
-      bool should_generate_activities = true;
+      bool should_generate_activities = !args->config->no_activities;
       if (is_graph) {
         uint32_t graph_count = atomic_fetch_add(&graph_launch_counter, 1);
         if ((graph_count % 100) == 0) {
@@ -762,10 +769,11 @@ void *worker_thread(void *arg) {
         if (is_runtime) {
           simulate_runtime_kernel_launch(
               correlationId, CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernel_v7000,
-              true);
+              !args->config->no_activities);
         } else {
-          simulate_driver_kernel_launch(
-              correlationId, CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel, true);
+          simulate_driver_kernel_launch(correlationId,
+                                        CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel,
+                                        !args->config->no_activities);
         }
       }
     }

@@ -436,6 +436,8 @@ if(BUILD_TESTS)
     parcagpu_test(pc-mock LABELS root
         REQUIRES ${PARCAGPU_BPF_PARSER}
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-pc-mock.sh)
+    parcagpu_test(flush-count LABELS root
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-flush-count.sh)
     parcagpu_test(nvtx-real LABELS root
         REQUIRES ${PARCAGPU_BPF_PARSER}
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-nvtx-real.sh)
