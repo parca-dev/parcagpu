@@ -1123,6 +1123,16 @@ int main(int argc, char **argv) {
   typedef void (*FireResourceCallbacksFunc)(int);
   FireResourceCallbacksFunc fireResourceCbs = (FireResourceCallbacksFunc)dlsym(
       RTLD_DEFAULT, "__mock_cupti_fire_resource_callbacks");
+
+  // Under test-loader-lock.sh, count calls that take the dynamic loader's
+  // lock from here on: every parcagpu call after initialization is from a
+  // callback.
+  typedef long (*LoaderGuardArmFunc)(int);
+  LoaderGuardArmFunc loaderGuardArm =
+      (LoaderGuardArmFunc)dlsym(RTLD_DEFAULT, "loader_guard_arm");
+  if (loaderGuardArm)
+    loaderGuardArm(1);
+
   if (fireResourceCbs) {
     fireResourceCbs(config.num_gpus);
   }
@@ -1142,6 +1152,15 @@ int main(int argc, char **argv) {
 
   // Run test
   run_test(&config, kernel_names);
+
+  int exitCode = 0;
+  if (loaderGuardArm) {
+    long calls = loaderGuardArm(0);
+    fprintf(stderr, "[Process %d] loader lock calls from callbacks: %ld\n",
+            proc_id, calls);
+    if (calls != 0)
+      exitCode = 1;
+  }
 
   // Cleanup
   free_kernel_names(kernel_names);
@@ -1195,5 +1214,5 @@ int main(int argc, char **argv) {
   if (pcReport)
     pcReport();
 
-  _exit(0);
+  _exit(exitCode);
 }

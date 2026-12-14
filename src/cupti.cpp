@@ -86,7 +86,20 @@ thread_local uint32_t runtimeEnterCorrelationId = 0;
 // resource record has no filename, so carry that optional hint across the
 // synchronous call. Canonicalize in the application's cwd/mount namespace.
 // Data/DataEx, JIT linking and deferred loads deliberately have no path hint.
-thread_local std::vector<std::string> moduleLoadPaths;
+// realpath() results by nesting depth, freed at the call's EXIT. Only
+// trivially destructible thread_locals on callback paths: the first use of
+// one with a destructor registers it through __cxa_thread_atexit, which
+// takes the dynamic loader's lock (see resolveDispatch in initialize()).
+constexpr int kMaxModuleLoadDepth = 4;
+thread_local char *moduleLoadPaths[kMaxModuleLoadDepth];
+thread_local int moduleLoadDepth = 0;
+
+static const char *currentModuleLoadPath() {
+  const int d = moduleLoadDepth;
+  if (d == 0 || d > kMaxModuleLoadDepth || !moduleLoadPaths[d - 1])
+    return "";
+  return moduleLoadPaths[d - 1];
+}
 
 uint32_t currentRuntimeCorrelationId() { return runtimeEnterCorrelationId; }
 
@@ -854,6 +867,14 @@ public:
       return false;
     }
 
+    // Look up every CUPTI and driver function parcagpu calls now, before
+    // any callback can run. A first call looks its function up with dlsym
+    // (and dlopen), which take the dynamic loader's lock; from a callback,
+    // where CUPTI or the driver holds a lock of its own, that deadlocks
+    // against a thread inside dlopen whose constructor calls into CUDA.
+    if (int missing = proton::resolveDispatch())
+      PLOG_DEBUG(kLogComponent, "%d CUPTI/driver functions not found", missing);
+
     parcagpu::agentCtlInit();
 
     // Check if PC sampling is supported: asked for by the environment, or
@@ -1464,9 +1485,8 @@ private:
           if (modData && modData->pCubin && modData->cubinSize > 0) {
             PLOG_DEBUG(kLogComponent, "Module loaded: cubin=%p size=%zu",
                        modData->pCubin, modData->cubinSize);
-            profiler.pcSampling.loadModule(
-                modData->pCubin, modData->cubinSize,
-                moduleLoadPaths.empty() ? "" : moduleLoadPaths.back());
+            profiler.pcSampling.loadModule(modData->pCubin, modData->cubinSize,
+                                           currentModuleLoadPath());
           }
           break;
         }
@@ -1518,10 +1538,17 @@ private:
             char *path = params && params->fname
                              ? realpath(params->fname, nullptr)
                              : nullptr;
-            moduleLoadPaths.emplace_back(path ? path : "");
-            free(path);
-          } else if (!moduleLoadPaths.empty()) {
-            moduleLoadPaths.pop_back();
+            if (moduleLoadDepth < kMaxModuleLoadDepth)
+              moduleLoadPaths[moduleLoadDepth] = path;
+            else
+              free(path);
+            moduleLoadDepth++;
+          } else if (moduleLoadDepth > 0) {
+            moduleLoadDepth--;
+            if (moduleLoadDepth < kMaxModuleLoadDepth) {
+              free(moduleLoadPaths[moduleLoadDepth]);
+              moduleLoadPaths[moduleLoadDepth] = nullptr;
+            }
           }
           return;
         }
