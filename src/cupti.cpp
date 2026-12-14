@@ -202,6 +202,11 @@ static PCRateController g_pcController;
 // (beforeCapture). Both counters are seq_cst: of a change and a capture
 // that race, at least one sees the other.
 static std::atomic<int> g_streamCaptures{0};
+
+// Callback invocations running now, on any thread (callbackHandler). CUPTI
+// must not be subscribed again while one that began before a detach is still
+// running: returning into CUPTI then crashes it (see reattachCupti).
+static std::atomic<int> g_callbacksInFlight{0};
 static std::atomic<int> g_pcTransitions{0};
 
 // How long a BeginCapture waits for a state change (a window opening's
@@ -921,47 +926,18 @@ public:
       return false;
     }
 
-    // Enable runtime and driver API callbacks (using Proton's utilities)
-    proton::setRuntimeCallbacks(subscriber, /*enable=*/true);
-    proton::setLaunchCallbacks(subscriber, /*enable=*/true);
     // PC sampling asked for by the environment: armed now, before the first
     // callback, so that the gate counts every driver call. Under the agent it
     // is armed when the agent first grants a device (armPCSampling).
-    if (pcSamplingEnabled)
+    if (pcSamplingEnabled) {
       pcSampling.captureFree = PCTransition::captureFree;
+      pcSampling.reattachCupti = reattachCupti;
+    }
     if (pcSamplingEnabled && pcSampling.envSampling) {
       armPCSampling();
       pcReady.store(true, std::memory_order_release);
     }
-
-    // Driver-API graph launches (cuGraphLaunch/_ptsz); not covered by
-    // setLaunch/ setRuntimeCallbacks. Only these two cbids -- not
-    // setGraphCallbacks(), which also subscribes capture cbids that emit
-    // uncorrelated events.
-    proton::cupti::enableCallback<true>(1, subscriber,
-                                        CUPTI_CB_DOMAIN_DRIVER_API,
-                                        CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch);
-    proton::cupti::enableCallback<true>(
-        1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API,
-        CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz);
-
-    // Blocking-class callbacks for the cuda_blocking_call probe, once the
-    // agent turns them on (never without an agent).
-    syncBlockingCallbacks();
-
-    // Context creation always: it drives the device_info probe and feeds
-    // the device table reported to the agent. The remaining resource
-    // callbacks only feed PC sampling.
-    if (pcSamplingEnabled) {
-      proton::setResourceCallbacks(subscriber, /*enable=*/true);
-      proton::cupti::enableCallback<true>(1, subscriber,
-                                          CUPTI_CB_DOMAIN_DRIVER_API,
-                                          CUPTI_DRIVER_TRACE_CBID_cuModuleLoad);
-    } else {
-      proton::cupti::enableCallback<false>(1, subscriber,
-                                           CUPTI_CB_DOMAIN_RESOURCE,
-                                           CUPTI_CBID_RESOURCE_CONTEXT_CREATED);
-    }
+    enableCallbacks();
 
     // NVTX goes through our own injection (nvtx_injection.cpp), not CUPTI.
     // Point NVTX clients that haven't initialized yet at this library.
@@ -998,6 +974,50 @@ public:
 
     logStartup();
     return true;
+  }
+
+  // Enables the callbacks parcagpu uses on `subscriber`; at initialization,
+  // and again when CUPTI attaches again (resubscribe).
+  void enableCallbacks() {
+    // Enable runtime and driver API callbacks (using Proton's utilities)
+    proton::setRuntimeCallbacks(subscriber, /*enable=*/true);
+    proton::setLaunchCallbacks(subscriber, /*enable=*/true);
+    // Every driver API call, for the PC sampling gate, once armed.
+    if (pcArmed.load(std::memory_order_acquire))
+      proton::cupti::enableDomain<true>(1, subscriber,
+                                        CUPTI_CB_DOMAIN_DRIVER_API);
+
+    // Driver-API graph launches (cuGraphLaunch/_ptsz); not covered by
+    // setLaunch/ setRuntimeCallbacks. Only these two cbids -- not
+    // setGraphCallbacks(), which also subscribes capture cbids that emit
+    // uncorrelated events.
+    proton::cupti::enableCallback<true>(1, subscriber,
+                                        CUPTI_CB_DOMAIN_DRIVER_API,
+                                        CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch);
+    proton::cupti::enableCallback<true>(
+        1, subscriber, CUPTI_CB_DOMAIN_DRIVER_API,
+        CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz);
+
+    // Blocking-class callbacks for the cuda_blocking_call probe, once the
+    // agent turns them on (never without an agent).
+    if (blockingCallbacksOn.load(std::memory_order_acquire))
+      enableBlockingCallbacks(subscriber);
+    else
+      syncBlockingCallbacks();
+
+    // Context creation always: it drives the device_info probe and feeds
+    // the device table reported to the agent. The remaining resource
+    // callbacks only feed PC sampling.
+    if (pcSamplingEnabled) {
+      proton::setResourceCallbacks(subscriber, /*enable=*/true);
+      proton::cupti::enableCallback<true>(1, subscriber,
+                                          CUPTI_CB_DOMAIN_DRIVER_API,
+                                          CUPTI_DRIVER_TRACE_CBID_cuModuleLoad);
+    } else {
+      proton::cupti::enableCallback<false>(1, subscriber,
+                                           CUPTI_CB_DOMAIN_RESOURCE,
+                                           CUPTI_CBID_RESOURCE_CONTEXT_CREATED);
+    }
   }
 
   void cleanup() {
@@ -1115,10 +1135,11 @@ private:
     loadNvperf();
     parcagpu::gate::setOverdueHandler(closeOverdueWindow);
     parcagpu::gate::enable();
-    proton::cupti::enableDomain<true>(1, subscriber,
-                                      CUPTI_CB_DOMAIN_DRIVER_API);
-    pcArmedAtNs = nowNs();
     pcArmed.store(true, std::memory_order_release);
+    if (subscriber)
+      proton::cupti::enableDomain<true>(1, subscriber,
+                                        CUPTI_CB_DOMAIN_DRIVER_API);
+    pcArmedAtNs = nowNs();
     PLOG_INFO(kLogComponent, "PC sampling armed%s",
               pcSampling.envSampling ? "" : ": the agent granted a device");
   }
@@ -1128,6 +1149,10 @@ private:
   // callback (environment), arming and readiness are immediate.
   static void releaseTick() {
     auto &p = instance();
+    if (p.cuptiDetached.load(std::memory_order_acquire)) {
+      p.resubscribe();
+      return;
+    }
     if (!p.pcArmed.load(std::memory_order_acquire)) {
       if (!p.pcArmRequested.load(std::memory_order_acquire))
         return;
@@ -1146,6 +1171,93 @@ private:
 
   bool pcSamplingReady() const {
     return pcReady.load(std::memory_order_acquire);
+  }
+
+  // CUPTI detached by reattachCupti, not subscribed again yet (resubscribe).
+  std::atomic<bool> cuptiDetached{false};
+  uint64_t detachedAtNs = 0;
+  // Callbacks that began before the detach have returned well before this.
+  static constexpr uint64_t kReattachSettleNs = 100'000'000ULL;
+
+  // PCSampling::reattachCupti: on the launching thread, inside its launch
+  // callback, with the gate closed. Detaches CUPTI (cuptiFinalize), so that
+  // the PC sampling set up next learns every loaded module (pc_sampling.h).
+  // Only the detach can run here: subscribing again before every callback
+  // that began under the old subscription has returned crashes CUPTI when
+  // that callback returns, so the release thread does it (resubscribe). Till
+  // then parcagpu gets no callbacks and PC sampling changes no state.
+  static bool reattachCupti() {
+    auto &p = instance();
+    if (p.cuptiDetached.load(std::memory_order_acquire) || !p.subscriber)
+      return false;
+    p.pcSampling.keepCubinCopies();
+    // Kernel records still in CUPTI's buffers; the detach drops them.
+    if (auto r = proton::cupti::activityFlushAll<false>(
+            CUPTI_ACTIVITY_FLAG_FLUSH_FORCED);
+        r != CUPTI_SUCCESS)
+      PLOG_DEBUG(kLogComponent, "activityFlushAll failed: %d", r);
+    p.pcReady.store(false, std::memory_order_release);
+    auto r = proton::cupti::unsubscribe<false>(p.subscriber);
+    if (r != CUPTI_SUCCESS) {
+      PLOG_WARN(r, kLogComponent, "cuptiUnsubscribe failed: %s (%d)",
+                cuptiResultName(r), r);
+      p.pcReady.store(true, std::memory_order_release);
+      return false;
+    }
+    p.subscriber = nullptr;
+    p.detachedAtNs = nowNs();
+    p.cuptiDetached.store(true, std::memory_order_release);
+    r = proton::cupti::finalize<false>();
+    if (r != CUPTI_SUCCESS) {
+      PLOG_WARN(r, kLogComponent, "cuptiFinalize failed: %s (%d)",
+                cuptiResultName(r), r);
+      return false;
+    }
+    return true;
+  }
+
+  // On the release thread, once no callback from before the detach is still
+  // running: subscribes again and restores what the detach dropped. The
+  // gate's counts are reset, as calls whose EXIT callback went missing stay
+  // counted, and PC sampling may change state only a grace period later, as
+  // after arming.
+  void resubscribe() {
+    if (g_callbacksInFlight.load(std::memory_order_acquire) != 0 ||
+        nowNs() - detachedAtNs < kReattachSettleNs)
+      return;
+    parcagpu::gate::reset();
+    auto r =
+        proton::cupti::subscribe<false>(&subscriber, callbackHandler, nullptr);
+    cuptiDetached.store(false, std::memory_order_release);
+    if (r != CUPTI_SUCCESS) {
+      subscriber = nullptr;
+      PLOG_ERROR(r, kLogComponent,
+                 "parcagpu inactive: cuptiSubscribe after reattaching CUPTI "
+                 "failed: %s (%d)",
+                 cuptiResultName(r), r);
+      return;
+    }
+    try {
+      enableCallbacks();
+      if (kernelActivityEnabled) {
+        r = proton::cupti::activityRegisterCallbacks<false>(allocBuffer,
+                                                            completeBuffer);
+        if (r != CUPTI_SUCCESS)
+          PLOG_WARN(r, kLogComponent,
+                    "cuptiActivityRegisterCallbacks failed: %s (%d)",
+                    cuptiResultName(r), r);
+        // Off while PC sampling is enabled on a context (#56).
+        if (!pcSampling.kernelActivityHeld())
+          proton::cupti::activityEnable<false>(
+              CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL);
+        setFlushPeriod();
+      }
+    } catch (const std::exception &e) {
+      PLOG_ERROR(0, kLogComponent, "reattaching CUPTI: %s", e.what());
+    }
+    pcArmedAtNs = nowNs();
+    PLOG_DEBUG(kLogComponent, "CUPTI attached again after %lu ms",
+               (unsigned long)((pcArmedAtNs - detachedAtNs) / 1000000));
   }
   bool kernelActivityEnabled = false; // CONCURRENT_KERNEL activity
 
@@ -1194,10 +1306,16 @@ private:
       return;
     static std::mutex mu;
     std::lock_guard<std::mutex> lock(mu);
-    if (p.blockingCallbacksOn.load(std::memory_order_relaxed))
+    if (p.blockingCallbacksOn.load(std::memory_order_relaxed) || !p.subscriber)
       return;
+    enableBlockingCallbacks(p.subscriber);
+    p.blockingCallbacksOn.store(true, std::memory_order_release);
+    PLOG_DEBUG(kLogComponent, "Blocking-call callbacks enabled");
+  }
+
+  static void enableBlockingCallbacks(CUpti_SubscriberHandle subscriber) {
     for (const auto &cb : kBlockingCallbacks) {
-      if (auto r = proton::cupti::enableCallback<false>(1, p.subscriber,
+      if (auto r = proton::cupti::enableCallback<false>(1, subscriber,
                                                         cb.domain, cb.cbid);
           r != CUPTI_SUCCESS) {
         PLOG_WARN(r, kLogComponent,
@@ -1206,8 +1324,6 @@ private:
                   cb.domain, cb.cbid, cuptiResultName(r), r);
       }
     }
-    p.blockingCallbacksOn.store(true, std::memory_order_release);
-    PLOG_DEBUG(kLogComponent, "Blocking-call callbacks enabled");
   }
   CUpti_SubscriberHandle subscriber = nullptr;
 
@@ -1220,6 +1336,13 @@ private:
   // False (retried) while a stream capture is in progress.
   static bool applyAgentConfig(const std::function<void()> &commit) {
     auto &p = CuptiProfiler::instance();
+    // Detached, parcagpu sees no driver calls, so the gate can't keep them
+    // out of a PC sampling state change: commit (a retry doesn't), and
+    // change the state once CUPTI is attached again.
+    if (p.cuptiDetached.load(std::memory_order_acquire)) {
+      p.pcSampling.commitAgentConfig(commit);
+      return false;
+    }
     bool done;
     {
       PCTransition transition;
@@ -1501,6 +1624,15 @@ private:
 
   static void callbackHandler(void *userdata, CUpti_CallbackDomain domain,
                               CUpti_CallbackId cbid, const void *cbdata_void) {
+    // First, so that it is counted until everything below has returned.
+    struct InFlight {
+      InFlight() {
+        g_callbacksInFlight.fetch_add(1, std::memory_order_acq_rel);
+      }
+      ~InFlight() {
+        g_callbacksInFlight.fetch_sub(1, std::memory_order_acq_rel);
+      }
+    } inFlight;
     // libcupti invokes us from contexts whose callers weren't built with
     // C++ EH support, so any uncaught throw aborts the process. Treat the
     // whole body as untrusted and swallow exceptions at the boundary.
@@ -1561,6 +1693,7 @@ private:
                        modData->pCubin, modData->cubinSize);
             profiler.pcSampling.loadModule(modData->pCubin, modData->cubinSize,
                                            currentModuleLoadPath());
+            profiler.pcSampling.noteModuleLoaded(resData->context);
           }
           break;
         }
@@ -1595,6 +1728,7 @@ private:
           // Inside the driver, with the context no longer in use.
           parcagpu::gate::Bypass bypass;
           profiler.pcSampling.finalize(ctx);
+          profiler.pcSampling.forgetModules(ctx);
           break;
         }
         default:
@@ -1685,9 +1819,11 @@ private:
                 // Under the agent, its window and gap set the duty cycle (per
                 // context, in start()); else the dice roll, steered by the
                 // rate controller.
-                bool open = cfg.active ||
-                            threadRandom(st) < g_pcController.probability.load(
-                                                   std::memory_order_relaxed);
+                // Not right after CUPTI detached (reattachCupti).
+                bool open = profiler.pcSamplingReady() &&
+                            (cfg.active ||
+                             threadRandom(st) < g_pcController.probability.load(
+                                                    std::memory_order_relaxed));
                 // start() is false if this context is already sampling or
                 // can't sample.
                 if (open)
