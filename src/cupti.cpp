@@ -1838,7 +1838,6 @@ private:
           }
         }
 
-        profiler.outstandingEvents++;
         // Emit USDT probe with signed cbid (negative for driver, positive for
         // runtime)
         PARCAGPU_CUDA_CORRELATION(correlationId, signedCbid, name);
@@ -1856,6 +1855,11 @@ private:
                      "Inserted correlationId=%u into correlation filter",
                      correlationId);
         }
+        // Only recorded launches bring buffers to flush: while PC sampling
+        // turns kernel activity off, no buffer completes to reset the count,
+        // and every unrecorded launch would bring a flush closer.
+        if (recorded)
+          profiler.outstandingEvents++;
 
         // Flush if too many events pile up
         if (profiler.outstandingEvents > 3000) {
