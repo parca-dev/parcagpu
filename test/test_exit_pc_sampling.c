@@ -1,8 +1,12 @@
 // test_exit_pc_sampling.c: the process exits with PC sampling enabled on a
 // context. Exit cleanup must disable it before flushing CUPTI activity, and
 // run before the exit handler that the first PC sampling setup registers
-// (libnvperf_host's, simulated by mock CUPTI). Run by
-// `make test-exit-pc-sampling`.
+// (libnvperf_host's, simulated by mock CUPTI). With --busy the context never
+// goes idle (mock cuCtxSynchronize never returns, as with an NCCL kernel
+// whose peer waits for this process): cleanup must then leave PC sampling
+// enabled rather than disable it, which would wait for that work, and still
+// finish. Run by `make test-exit-pc-sampling` and
+// `make test-exit-pc-sampling-busy`.
 #include <cupti.h>
 #include <dlfcn.h>
 #include <stdio.h>
@@ -10,6 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 
+static int g_busy;
 static int *g_enabled, *g_enabledAtFlush, *g_forcedFlushes, *g_nvperfRan,
     *g_nvperfFlushes;
 
@@ -21,11 +26,15 @@ static void checkAfterCleanup(void) {
   if (load(g_forcedFlushes) == 0) {
     fprintf(stderr, "FAIL: exit cleanup made no forced activity flush\n");
     fail = 1;
-  } else if (load(g_enabledAtFlush) != 0) {
+  } else if (!g_busy && load(g_enabledAtFlush) != 0) {
     fprintf(stderr,
             "FAIL: exit cleanup flushed with PC sampling still enabled on "
             "%d context(s)\n",
             load(g_enabledAtFlush));
+    fail = 1;
+  } else if (g_busy && load(g_enabledAtFlush) != 1) {
+    fprintf(stderr, "FAIL: exit cleanup disabled PC sampling on a context "
+                    "that never went idle\n");
     fail = 1;
   }
   if (!load(g_nvperfRan)) {
@@ -37,8 +46,10 @@ static void checkAfterCleanup(void) {
     fail = 1;
   }
   if (!fail)
-    fprintf(stderr, "PASS: exit cleanup disabled PC sampling and ran before "
-                    "the libnvperf_host exit handler\n");
+    fprintf(stderr,
+            "PASS: exit cleanup %s PC sampling and ran before the "
+            "libnvperf_host exit handler\n",
+            g_busy ? "left a busy context's" : "disabled");
   _exit(fail); // static destructors aren't under test
 }
 
@@ -69,10 +80,14 @@ static int *sym(const char *name) {
 }
 
 int main(int argc, char **argv) {
-  if (argc != 2) {
-    fprintf(stderr, "usage: %s <libparcagpucupti.so>\n", argv[0]);
+  g_busy = argc == 3 && strcmp(argv[2], "--busy") == 0;
+  if (argc != 2 && !g_busy) {
+    fprintf(stderr, "usage: %s <libparcagpucupti.so> [--busy]\n", argv[0]);
     return 2;
   }
+  // The context's work never finishes: every idle wait times out.
+  if (g_busy)
+    setenv("MOCK_CTX_SYNC_MS", "600000", 1);
   setenv("PARCAGPU_PC_SAMPLING_RATE", "1000", 1);
   setenv("MOCK_PC_ENABLE_ATEXIT", "1", 1);
 

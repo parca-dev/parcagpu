@@ -438,6 +438,9 @@ if(BUILD_TESTS)
         COMMAND ${PARCAGPU_TEST_BIN}/test_exit_callbacks ${PARCAGPU_TEST_LIB})
     parcagpu_test(exit-pc-sampling LABELS mock TIMEOUT 30
         COMMAND ${PARCAGPU_TEST_BIN}/test_exit_pc_sampling ${PARCAGPU_TEST_LIB})
+    parcagpu_test(exit-pc-sampling-busy LABELS mock TIMEOUT 30
+        COMMAND ${PARCAGPU_TEST_BIN}/test_exit_pc_sampling ${PARCAGPU_TEST_LIB}
+            --busy)
     find_program(GO_EXECUTABLE go)
     if(GO_EXECUTABLE)
         add_test(NAME agent-ctl COMMAND ${GO_EXECUTABLE} test -count=1 ./...
