@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 // Mock implementation of cuDriverGetVersion
 // Returns CUDA 12.8.1 (12081) to enable PC sampling in tests
@@ -27,8 +28,18 @@ CUresult cuDriverGetVersion(int *driverVersion) {
   return CUDA_SUCCESS;
 }
 
-// Mock cuCtxSynchronize — no-op in test (no real GPU work to wait for)
-CUresult cuCtxSynchronize(void) { return CUDA_SUCCESS; }
+// Mock cuCtxSynchronize: returns at once (no GPU work to wait for), or,
+// with MOCK_CTX_SYNC_MS=<ms>, after that long, like a context whose GPU
+// work waits for another process.
+CUresult cuCtxSynchronize(void) {
+  const char *e = getenv("MOCK_CTX_SYNC_MS");
+  if (e) {
+    long ms = atol(e);
+    struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
+  }
+  return CUDA_SUCCESS;
+}
 
 static __thread CUcontext mock_ctx_stack[8];
 static __thread int mock_ctx_depth;
