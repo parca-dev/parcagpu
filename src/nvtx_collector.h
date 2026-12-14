@@ -42,9 +42,9 @@ void emitResourceName(uint32_t kind, uint64_t id, const char *name);
 
 } // namespace nvtx
 
-// The calling thread's in-flight CUDA runtime correlation id, or 0. Defined
-// in cupti.cpp.
-uint32_t currentRuntimeCorrelationId();
+// The correlation id of the calling thread's latest CUDA launch, or 0.
+// Defined in cupti.cpp.
+uint32_t currentLaunchCorrelationId();
 
 } // namespace parcagpu
 
