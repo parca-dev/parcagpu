@@ -186,8 +186,9 @@ public:
   // didn't close; nothing was done then.
   bool finalize(CUcontext context);
   // At exit: stops, drains and disables PC sampling on every context set up
-  // for it, with the gate closed, so that CUPTI no longer handles launches in
-  // libnvperf_host. False if that was not done for all of them.
+  // for it, with the gate closed and a bounded wait for each to go idle, so
+  // that CUPTI no longer handles launches in libnvperf_host. False if that
+  // was not done for all of them.
   bool shutdown();
   void loadModule(const char *cubin, size_t cubinSize,
                   const std::string &path = "");

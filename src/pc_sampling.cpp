@@ -1020,7 +1020,10 @@ bool PCSampling::shutdown() {
   bool all = true;
   for (CUcontext ctx : enabled) {
     bool pushed = agentCtlPushContext(ctx);
-    bool done = finalize(ctx);
+    // With the gate closed, as when an agent change disables it: no launch
+    // can queue work between the idle wait and the disable, which waits for
+    // the context's GPU work with no timeout.
+    bool done = idleForDisable(ctx) && finalize(ctx);
     if (pushed)
       agentCtlPopContext();
     all = all && done;
