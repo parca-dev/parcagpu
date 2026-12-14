@@ -19,11 +19,19 @@ Switch::Shard &Switch::shard() {
   return shards_[index];
 }
 
+uint64_t Switch::recordedLaunches() const {
+  const Launches l = launches();
+  return l.recorded + l.graphRecorded;
+}
+
 Switch::Launches Switch::launches() const {
   Launches l;
   for (const auto &s : shards_) {
     l.all += s.all.load(std::memory_order_relaxed);
     l.recorded += s.recorded.load(std::memory_order_relaxed);
+    l.graphAll += s.graphAll.load(std::memory_order_relaxed);
+    l.graphRecorded += s.graphRecorded.load(std::memory_order_relaxed);
+    l.graphDropped += s.graphDropped.load(std::memory_order_relaxed);
   }
   return l;
 }
@@ -47,7 +55,7 @@ void Switch::update(uint64_t now, Inputs in) {
 
 void Switch::decideLocked(uint64_t now, Inputs in) {
   inputs_.store(pack(in), std::memory_order_relaxed);
-  const bool on = epoch_.load(std::memory_order_relaxed) & 1;
+  bool on = epoch_.load(std::memory_order_relaxed) & 1;
   if (dead_ || holds_ > 0 || !in.consumer) {
     windowed_ = inGap_ = false;
     if (on)
@@ -65,10 +73,19 @@ void Switch::decideLocked(uint64_t now, Inputs in) {
     nextNs_.store(kNever, std::memory_order_relaxed);
     return;
   }
+  // Kernel activity stays on while a forced recording is under way
+  // (forceRecord).
+  if (uint32_t forced = forcedId_.load(std::memory_order_relaxed)) {
+    if (now < forcedUntil_) {
+      nextNs_.store(forcedUntil_, std::memory_order_relaxed);
+      return;
+    }
+    forcedId_.compare_exchange_strong(forced, 0); // its EXIT never came
+  }
   if (!windowed_ && on) {
     // Windows just started: this is one.
     windowStart_ = now;
-    windowLaunches_ = launches().recorded;
+    windowLaunches_ = recordedLaunches();
   }
   windowed_ = true;
   if (on) {
@@ -76,7 +93,7 @@ void Switch::decideLocked(uint64_t now, Inputs in) {
       nextNs_.store(windowStart_ + windowNs_, std::memory_order_relaxed);
       return;
     }
-    if (launches().recorded - windowLaunches_ < kMinWindowLaunches) {
+    if (recordedLaunches() - windowLaunches_ < kMinWindowLaunches) {
       nextNs_.store(now + kRecheckNs, std::memory_order_relaxed);
       return;
     }
@@ -99,11 +116,33 @@ void Switch::decideLocked(uint64_t now, Inputs in) {
   nextNs_.store(now + windowNs_, std::memory_order_relaxed);
 }
 
+void Switch::forceRecord(uint64_t now, Inputs in, uint32_t correlationId) {
+  if (correlationId == 0 || forcedId_.load(std::memory_order_relaxed) != 0)
+    return; // this launch is already recorded, or another one is
+  std::unique_lock<std::mutex> lock(mu_, std::try_to_lock);
+  if (!lock.owns_lock())
+    return;
+  if (dead_ || holds_ > 0 || !in.consumer || !windowed_ ||
+      pack(in) != inputs_.load(std::memory_order_relaxed) ||
+      forcedId_.load(std::memory_order_relaxed) != 0)
+    return; // off for another reason than a gap, or about to change
+  if (!(epoch_.load(std::memory_order_relaxed) & 1)) {
+    // In a gap: a window opens now. A window that is open stays as it is,
+    // not started over, and is only kept open until this launch's EXIT.
+    if (!turnOnLocked(now))
+      return;
+    inGap_ = false;
+  }
+  forcedUntil_ = now + windowNs_;
+  forcedId_.store(correlationId, std::memory_order_relaxed);
+  nextNs_.store(forcedUntil_, std::memory_order_relaxed);
+}
+
 bool Switch::turnOnLocked(uint64_t now) {
   if (!set_(true))
     return false;
   windowStart_ = now;
-  windowLaunches_ = launches().recorded;
+  windowLaunches_ = recordedLaunches();
   // After cuptiActivityEnable: a launch that reads the new (odd) epoch at
   // its ENTER is recorded.
   epoch_.fetch_add(1, std::memory_order_seq_cst);

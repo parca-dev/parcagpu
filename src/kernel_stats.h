@@ -15,8 +15,9 @@
 // before the correlation filter drops the unsampled ones. They are exact
 // while kernel activity is on for every launch; with kernel activity windows
 // (kernel_activity.h) they count the kernels of launches in the windows,
-// scaled up by all launches over those in the windows, and carry
-// kFlagSampled. Counts accumulate
+// scaled up by all launches over those in the windows (kernel and graph
+// launches apart, and leaving out graph launches whose records are stale,
+// see graph_launches.h), and carry kFlagSampled. Counts accumulate
 // per (device, stream, kernel name) and leave through the kernel_stats probe
 // as deltas: at most once a second from completeBuffer, and once more from
 // cleanup after the final flush. Nothing is counted while no consumer is
