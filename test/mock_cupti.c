@@ -41,6 +41,9 @@ CUptiResult cuptiGetResultString(CUptiResult result, const char **str) {
   return CUPTI_SUCCESS;
 }
 
+static void __pc_state_subscribed(void);
+static void __pc_state_finalized(void);
+
 CUptiResult cuptiSubscribe(CUpti_SubscriberHandle *subscriber,
                            CUpti_CallbackFunc callback, void *userdata) {
   fprintf(stderr, "[MOCK_CUPTI] cuptiSubscribe()\n");
@@ -51,6 +54,7 @@ CUptiResult cuptiSubscribe(CUpti_SubscriberHandle *subscriber,
   __cupti_runtime_api_callback = callback;
   __cupti_runtime_api_userdata = userdata;
   *subscriber = (CUpti_SubscriberHandle)0x1234;
+  __pc_state_subscribed();
   return CUPTI_SUCCESS;
 }
 
@@ -227,6 +231,16 @@ CUptiResult cuptiGetContextId(CUcontext context, uint32_t *contextId) {
   return CUPTI_SUCCESS;
 }
 
+// Detaches CUPTI: the callbacks enabled so far are gone, as in real CUPTI.
+CUptiResult cuptiFinalize(void) {
+  fprintf(stderr, "[MOCK_CUPTI] cuptiFinalize()\n");
+  __enabled_cb_count = 0;
+  memset(__enabled_domains, 0, sizeof(__enabled_domains));
+  __pc_state_driver_domain(0);
+  __pc_state_finalized();
+  return CUPTI_SUCCESS;
+}
+
 CUptiResult cuptiUnsubscribe(CUpti_SubscriberHandle subscriber) {
   (void)subscriber; // Mark as intentionally unused
   fprintf(stderr, "[MOCK_CUPTI] cuptiUnsubscribe()\n");
@@ -317,12 +331,30 @@ static int __pc_enables_in_context_created;
 // then bad starts, bad stops, and cuptiGetContextId calls; then, per context
 // index, whether PC sampling is enabled; then, per context index, the
 // hardware buffer size set, MB (0 = not set since enabled); then whether the
-// driver API domain is enabled as a whole (the PC sampling gate's callbacks).
+// driver API domain is enabled as a whole (the PC sampling gate's callbacks);
+// then cuptiFinalize calls, cuptiSubscribe calls, and 1 + the cuptiFinalize
+// calls made before the first cuptiPCSamplingEnable (0 = no enable yet).
 static uint32_t *__pc_state_file;
 #define MOCK_PC_ENABLED_WORD (2 * (MOCK_MAX_CTX + 1) + 3)
 #define MOCK_PC_HWBUF_WORD (MOCK_PC_ENABLED_WORD + MOCK_MAX_CTX + 1)
 #define MOCK_PC_DRIVER_DOMAIN_WORD (MOCK_PC_HWBUF_WORD + MOCK_MAX_CTX + 1)
-#define MOCK_PC_STATE_WORDS (MOCK_PC_DRIVER_DOMAIN_WORD + 1)
+#define MOCK_PC_FINALIZE_WORD (MOCK_PC_DRIVER_DOMAIN_WORD + 1)
+#define MOCK_PC_SUBSCRIBE_WORD (MOCK_PC_FINALIZE_WORD + 1)
+#define MOCK_PC_FIRST_ENABLE_WORD (MOCK_PC_SUBSCRIBE_WORD + 1)
+#define MOCK_PC_STATE_WORDS (MOCK_PC_FIRST_ENABLE_WORD + 1)
+
+static void __pc_state_count(int word) {
+  if (__pc_state_file)
+    __atomic_fetch_add(&__pc_state_file[word], 1, __ATOMIC_RELEASE);
+}
+
+static void __pc_state_subscribed(void) {
+  __pc_state_count(MOCK_PC_SUBSCRIBE_WORD);
+}
+
+static void __pc_state_finalized(void) {
+  __pc_state_count(MOCK_PC_FINALIZE_WORD);
+}
 
 static void __pc_state_driver_domain(uint32_t on) {
   if (__pc_state_file)
@@ -405,6 +437,14 @@ void __mock_pc_report(void) {
 
 CUptiResult cuptiPCSamplingEnable(CUpti_PCSamplingEnableParams *params) {
   __pc_state_enabled(params->ctx, 1);
+  if (__pc_state_file) {
+    uint32_t zero = 0;
+    __atomic_compare_exchange_n(
+        &__pc_state_file[MOCK_PC_FIRST_ENABLE_WORD], &zero,
+        1 + __atomic_load_n(&__pc_state_file[MOCK_PC_FINALIZE_WORD],
+                            __ATOMIC_ACQUIRE),
+        0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+  }
   if (__in_context_created)
     __atomic_fetch_add(&__pc_enables_in_context_created, 1, __ATOMIC_RELAXED);
   fprintf(stderr, "[MOCK_CUPTI] cuptiPCSamplingEnable()\n");
