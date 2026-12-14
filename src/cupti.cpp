@@ -858,6 +858,7 @@ public:
     }
 
     PLOG_DEBUG(kLogComponent, "Starting initialization");
+    initPid = getpid();
 
     loadCupti();
     if (!proton::cupti::ExternLibCupti::lib) {
@@ -1005,6 +1006,11 @@ public:
     if (!initialized.exchange(false)) {
       return; // Already cleaned up
     }
+    // A fork() child inherits this handler but not CUPTI's threads: a flush
+    // there waits forever for CUPTI's worker. CUPTI can't run in the child,
+    // and the parent still owns the session, so there is nothing to clean up.
+    if (getpid() != initPid)
+      return;
 
     PLOG_DEBUG(kLogComponent, "Cleanup started");
 
@@ -1079,6 +1085,7 @@ public:
 
 private:
   std::atomic<bool> initialized{false};
+  pid_t initPid = 0; // the process that set CUPTI up; see cleanup()
   bool pcSamplingEnabled = false;
   bool kernelActivityEnabled = false; // CONCURRENT_KERNEL activity
 

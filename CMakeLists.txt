@@ -223,6 +223,21 @@ if(BUILD_TESTS)
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
     )
 
+    # Forks after initialization and exits the child (fork-exit test).
+    add_executable(test_fork_exit
+        test/test_fork_exit.c
+    )
+    target_link_libraries(test_fork_exit
+        dl
+        -Wl,--no-as-needed
+        cuda_mock
+        cupti_mock
+        -Wl,--as-needed
+    )
+    set_target_properties(test_fork_exit PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     # Create libcuda.so.1 symlink for test (Proton expects libcuda.so.1)
     add_custom_command(TARGET cuda_mock POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E create_symlink
@@ -379,6 +394,8 @@ if(BUILD_TESTS)
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-pc-contexts.sh)
     parcagpu_test(loader-lock LABELS mock
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-loader-lock.sh)
+    parcagpu_test(fork-exit LABELS mock TIMEOUT 30
+        COMMAND ${PARCAGPU_TEST_BIN}/test_fork_exit ${PARCAGPU_TEST_LIB})
     find_program(GO_EXECUTABLE go)
     if(GO_EXECUTABLE)
         add_test(NAME agent-ctl COMMAND ${GO_EXECUTABLE} test -count=1 ./...

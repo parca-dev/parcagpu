@@ -116,10 +116,15 @@ CUptiResult cuptiEnableCallback(uint32_t enable,
   return CUPTI_SUCCESS;
 }
 
+// The process that registered the activity callbacks, where CUPTI's worker
+// thread runs. A fork() child has no such thread.
+static pid_t __activity_pid;
+
 CUptiResult
 cuptiActivityRegisterCallbacks(CUpti_BufferRequestFunc funcBufferRequested,
                                CUpti_BufferCompletedFunc funcBufferCompleted) {
   fprintf(stderr, "[MOCK_CUPTI] cuptiActivityRegisterCallbacks()\n");
+  __activity_pid = getpid();
   __cupti_buffer_requested_callback = funcBufferRequested;
   __cupti_buffer_completed_callback = funcBufferCompleted;
   return CUPTI_SUCCESS;
@@ -132,6 +137,15 @@ CUptiResult cuptiActivityEnable(CUpti_ActivityKind kind) {
 
 CUptiResult cuptiActivityFlushAll(uint32_t flag) {
   fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushAll(flag=%u)\n", flag);
+  // CUPTI waits for its worker thread to do the flush. In a fork() child of
+  // the process that set CUPTI up that thread doesn't exist, and the wait
+  // never ends.
+  if (__activity_pid && getpid() != __activity_pid) {
+    fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushAll in a forked child: "
+                    "waiting forever, as CUPTI does\n");
+    for (;;)
+      pause();
+  }
   // Don't actually call any callbacks during flush to avoid issues during
   // cleanup
   (void)flag;
