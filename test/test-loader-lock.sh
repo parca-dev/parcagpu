@@ -2,11 +2,12 @@
 # Checks that no CUPTI or driver callback path takes the dynamic loader's
 # lock, which deadlocks against a thread inside dlopen that calls into CUDA.
 #
-#   1. libparcagpucupti.so imports no __cxa_thread_atexit: no thread_local
-#      has a destructor to register (registering takes the loader lock).
-#   2. Against mock CUPTI with PC sampling on, no dlopen, dlclose, dlsym,
-#      dladdr or __cxa_thread_atexit_impl call happens after initialization
-#      (loader_lock_guard.so counts them while the harness has it armed).
+# Against mock CUPTI with PC sampling on, no dlopen, dlclose, dlsym, dladdr
+# or __cxa_thread_atexit_impl call happens after initialization
+# (loader_lock_guard.so counts them while the harness has it armed). A
+# thread_local with a destructor is fine if its thread registers it during
+# initialization; one first used in a callback registers it there, and
+# registering takes the loader lock.
 #
 # Prerequisites: make local
 set -euo pipefail
@@ -23,10 +24,6 @@ done
 export LD_LIBRARY_PATH="$BUILD_DIR/lib:${LD_LIBRARY_PATH:-}"
 
 fail=0
-if nm -D --undefined-only "$LIB" | grep -q '__cxa_thread_atexit'; then
-  echo "FAIL: $LIB imports __cxa_thread_atexit (a thread_local with a destructor)"
-  fail=1
-fi
 
 out="$(PARCAGPU_PC_SAMPLING_RATE=1000 LD_PRELOAD="$GUARD" \
   "$TEST_BIN" "$LIB" --threads=4 --num-gpus=2 --launch-rate=2000 \

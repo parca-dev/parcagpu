@@ -145,6 +145,11 @@ public:
   // for ConfigureData::initialize) changed. Skipped while it samples.
   void prepare(CUcontext context, uint32_t factor, uint32_t hwBufferMB,
                uint64_t gen, bool agent);
+  // Whether `context` went through PC sampling setup (successful or not).
+  bool setUp(CUcontext context) {
+    uint32_t contextId;
+    return cachedContextId(context, &contextId);
+  }
 
   // Applies an agent configuration change: commit() under the sampling lock,
   // then stops (and drains) every context it no longer allows, and disables
@@ -180,6 +185,10 @@ public:
   // Stops, drains and disables PC sampling on `context`. False if the gate
   // didn't close; nothing was done then.
   bool finalize(CUcontext context);
+  // At exit: stops, drains and disables PC sampling on every context set up
+  // for it, with the gate closed, so that CUPTI no longer handles launches in
+  // libnvperf_host. False if that was not done for all of them.
+  bool shutdown();
   void loadModule(const char *cubin, size_t cubinSize,
                   const std::string &path = "");
   void unloadModule(const char *cubin, size_t cubinSize);

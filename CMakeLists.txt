@@ -129,6 +129,7 @@ add_library(parcagpucupti SHARED
     src/log.cpp
     src/nvtx_collector.cpp
     src/nvtx_injection.cpp
+    src/thread_exit_wait.cpp
     src/version.cpp
     ${PROTON_SOURCES}
 )
