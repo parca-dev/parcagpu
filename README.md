@@ -60,9 +60,21 @@ reasons.
 
 An application may load its own `libcupti.so.12` or `.13`, as PyTorch does.
 parcagpu still loads its bundled copy, so the process has two. CUPTI takes
-one subscriber per process: if the application starts its own CUPTI profiler
-(such as `torch.profiler`) first, parcagpu records nothing; if it starts one
-later, that profiler fails with `CUPTI_ERROR_MULTIPLE_SUBSCRIBERS_NOT_SUPPORTED`.
+one subscriber per process, across copies: if the application starts its own
+CUPTI profiler first, parcagpu records nothing; if it starts one later, that
+profiler gets `CUPTI_ERROR_MULTIPLE_SUBSCRIBERS_NOT_SUPPORTED`. parcagpu
+subscribes in `cuInit`, so it is almost always first. `torch.profiler` then
+logs a warning (`CUPTI initialization failed - CUDA profiler activities will be
+missing`) and records CPU events only, with no kernels, memcpys or other CUDA
+activity.
+
+To use such a tool, launch the process with `PARCAGPU_DISABLE=1`: parcagpu
+then does not load CUPTI at all, and the tool gets it. The
+variable is read once, in `cuInit`, so it has to be set before CUDA starts
+(at launch, or in Python before the first CUDA call); setting it later has
+no effect. CUDA 13.3 with driver r610 or newer lets several subscribers trace
+activity at once, but only if every one of them uses CUPTI's `_v2` APIs,
+which neither parcagpu nor PyTorch does yet.
 
 ### Environment variables
 
@@ -80,6 +92,7 @@ variable or an invalid value is logged as a warning (see [Logging](#logging)).
 | `PARCAGPU_METADATA_REFRESH_MS` | 30000 | How often cubins, the stall reason map and `gpu_config` are re-emitted. A consumer that attaches while another is attached gets them only then: the USDT semaphore stays at 1. |
 | `PARCAGPU_BLOCKING_THRESHOLD_US` | 10 | Threshold T for `cuda_blocking_call`. Calls blocked at least T are reported with weight = duration, shorter ones with probability duration/T and weight T, so summed weights estimate total blocked time without bias. 0 reports every call. |
 | `PARCAGPU_LOG_LEVEL` | `info` | Lowest level on the `log` probe: `debug`, `info`, `warn` or `error`. |
+| `PARCAGPU_DISABLE` | unset | Set to `1` to keep parcagpu off in this process, leaving CUPTI to another tool such as `torch.profiler` (see [Bundled CUPTI](#bundled-cupti)). Read once, in `cuInit`. `0` or empty leaves parcagpu on. |
 | `PARCAGPU_DEBUG` | unset | Every log record, `trace` included, on stderr. Without it only errors go to stderr. |
 | `PARCAGPU_GATE_STATS` | unset | Print the PC sampling gate's counters every 10 s. |
 
