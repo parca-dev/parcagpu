@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 // Define callback function types if not already defined by CUPTI headers
@@ -135,6 +136,13 @@ CUptiResult cuptiActivityEnable(CUpti_ActivityKind kind) {
   return CUPTI_SUCCESS;
 }
 
+// MOCK_CUBIN_CRC_DELAY_MS=<ms>: cuptiGetCubinCrc takes that long, so the
+// module load callback that calls it is still running while another thread
+// goes on. __mock_cubin_crc_running counts the calls in progress, and
+// __mock_flushes_during_crc the activity flushes made meanwhile.
+int __mock_cubin_crc_running;
+int __mock_flushes_during_crc;
+
 CUptiResult cuptiActivityFlushAll(uint32_t flag) {
   fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushAll(flag=%u)\n", flag);
   // CUPTI waits for its worker thread to do the flush. In a fork() child of
@@ -145,6 +153,11 @@ CUptiResult cuptiActivityFlushAll(uint32_t flag) {
                     "waiting forever, as CUPTI does\n");
     for (;;)
       pause();
+  }
+  if (__atomic_load_n(&__mock_cubin_crc_running, __ATOMIC_ACQUIRE)) {
+    fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushAll while a callback is "
+                    "in cuptiGetCubinCrc\n");
+    __atomic_fetch_add(&__mock_flushes_during_crc, 1, __ATOMIC_RELEASE);
   }
   // Don't actually call any callbacks during flush to avoid issues during
   // cleanup
@@ -632,6 +645,14 @@ CUptiResult cuptiPCSamplingGetData(CUpti_PCSamplingGetDataParams *params) {
 }
 
 CUptiResult cuptiGetCubinCrc(CUpti_GetCubinCrcParams *params) {
+  const char *delay = getenv("MOCK_CUBIN_CRC_DELAY_MS");
+  if (delay) {
+    long ms = atol(delay);
+    struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+    __atomic_fetch_add(&__mock_cubin_crc_running, 1, __ATOMIC_ACQ_REL);
+    nanosleep(&ts, NULL);
+    __atomic_fetch_sub(&__mock_cubin_crc_running, 1, __ATOMIC_ACQ_REL);
+  }
   params->cubinCrc = __compute_crc(params->cubin, params->cubinSize);
   return CUPTI_SUCCESS;
 }
