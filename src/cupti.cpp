@@ -77,18 +77,10 @@ static CorrelationFilter g_correlationFilter;
 static GraphCorrelationMap g_graphCorrelationMap;
 static std::atomic<uint32_t> g_bufferCycle{0};
 
-// Thread-local tracking: store correlation ID from runtime ENTER
-// so we can skip driver EXIT probe when it matches (driver calls happen under
-// runtime calls)
-thread_local uint32_t runtimeEnterCorrelationId = 0;
-
-// The name of the driver launch made under the runtime call in progress (its
-// correlation ID), for the runtime call to report: CUPTI's symbolName is
-// unreliable in runtime callbacks (callbackName). The driver's kernel name
-// lives as long as the kernel's module, which is still loaded when the runtime
-// call returns.
-thread_local const char *driverLaunchName = nullptr;
-thread_local uint32_t driverLaunchCorrelationId = 0;
+// The correlation ID of this thread's latest kernel or graph launch, set at
+// its driver ENTER. A runtime launch shares it with the driver launch it
+// makes, so NVTX events can join against the kernel_executed probe stream.
+thread_local uint32_t launchCorrelationId = 0;
 
 // A resource MODULE_LOADED callback can run inside cuModuleLoad. CUPTI's
 // resource record has no filename, so carry that optional hint across the
@@ -109,7 +101,7 @@ static const char *currentModuleLoadPath() {
   return moduleLoadPaths[d - 1];
 }
 
-uint32_t currentRuntimeCorrelationId() { return runtimeEnterCorrelationId; }
+uint32_t currentLaunchCorrelationId() { return launchCorrelationId; }
 
 // Configured probe rates (tokens/sec), read from env once in init_debug; the
 // agent's, when it sets them, take precedence. Globals because the buckets
@@ -930,8 +922,10 @@ public:
       return false;
     }
 
-    // Enable runtime and driver API callbacks (using Proton's utilities)
-    proton::setRuntimeCallbacks(subscriber, /*enable=*/true);
+    // Driver API launch callbacks only. A runtime launch makes a driver
+    // launch with the same correlation ID, so the driver callbacks see every
+    // launch; runtime launch callbacks as well would double the callbacks,
+    // and CUPTI's cost, on each one.
     proton::setLaunchCallbacks(subscriber, /*enable=*/true);
     // Where PC sampling may run, every driver API call passes through the
     // gate (pc_gate.h), so that it can change state with no other thread in
@@ -1030,7 +1024,6 @@ public:
 
     // Disable all callbacks
     if (subscriber) {
-      proton::setRuntimeCallbacks(subscriber, /*enable=*/false);
       proton::setLaunchCallbacks(subscriber, /*enable=*/false);
       if (pcSamplingEnabled)
         proton::cupti::enableDomain<false>(0, subscriber,
@@ -1595,10 +1588,8 @@ private:
         // more than the gate's.
         const bool blockingCb = isBlockingCb(domain, cbid);
         const bool isBlocking = blockingCb && profiler.blockingCallsOn();
-        // Other driver calls are subscribed for the gate only (and drains).
-        const bool gateOnlyCb = (domain == CUPTI_CB_DOMAIN_DRIVER_API &&
-                                 !isKernelLaunchCb && !isBlocking) ||
-                                (blockingCb && !isBlocking);
+        // Other calls are subscribed for the gate only (and drains).
+        const bool gateOnlyCb = !isKernelLaunchCb && !isBlocking;
 
         // ENTER: open a sampling window on launch boundary if interval+prob
         // hits.
@@ -1609,8 +1600,8 @@ private:
           // the launch correlation ID that NVTX events read.
           if (isBlocking)
             blockingEnter(domain, correlationId);
-          else if (domain == CUPTI_CB_DOMAIN_RUNTIME_API)
-            runtimeEnterCorrelationId = correlationId;
+          else
+            launchCorrelationId = correlationId;
 
           if (profiler.pcSamplingEnabled) {
             // Sample if the agent's configuration grants this context's
@@ -1704,56 +1695,17 @@ private:
         if (!PARCAGPU_CUDA_CORRELATION_ENABLED())
           return;
 
-        const char *name = callbackName(
-            domain, cbid, cbdata,
-            correlationId == driverLaunchCorrelationId ? driverLaunchName
-                                                       : nullptr);
-        int signedCbid;
+        const char *name = callbackName(domain, cbid, cbdata, nullptr);
+        // A driver launch: negative cbid.
+        const int signedCbid = -(int)cbid;
+        PLOG_TRACE(kLogComponent,
+                   "Driver API callback: cbid=%d, correlationId=%u, func=%s",
+                   cbid, correlationId, name);
 
-        if (domain == CUPTI_CB_DOMAIN_DRIVER_API) {
-          // Skip if this driver call is under a runtime call (same correlation
-          // ID); the runtime call reports it under this name.
-          if (correlationId == runtimeEnterCorrelationId) {
-            driverLaunchName = name;
-            driverLaunchCorrelationId = correlationId;
-            PLOG_TRACE(kLogComponent,
-                       "Skipping driver EXIT correlationId=%u - "
-                       "runtime will handle",
-                       correlationId);
-            return;
-          }
-          // Pure driver call (no runtime wrapper) - use negative cbid
-          signedCbid = -(int)cbid;
-          PLOG_TRACE(kLogComponent,
-                     "Driver API callback: cbid=%d, "
-                     "correlationId=%u, func=%s",
-                     cbid, correlationId, name);
-        } else if (domain == CUPTI_CB_DOMAIN_RUNTIME_API) {
-          signedCbid = (int)cbid;
-          runtimeEnterCorrelationId = 0; // Clear after use
-          PLOG_TRACE(kLogComponent,
-                     "Runtime API callback: cbid=%d, "
-                     "correlationId=%u, func=%s",
-                     cbid, correlationId, name);
-        } else {
-          return;
-        }
-
-        // Check if this is a graph launch (rate-limited via a separate bucket).
-        bool isGraphLaunch = false;
-        if (signedCbid < 0) {
-          // Driver API: cuGraphLaunch = 514, cuGraphLaunch_ptsz = 515
-          int driverCbid = -signedCbid;
-          isGraphLaunch =
-              (driverCbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch ||
-               driverCbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz);
-        } else {
-          // Runtime API: cudaGraphLaunch = 311, cudaGraphLaunch_ptsz = 312
-          isGraphLaunch =
-              (signedCbid == CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_v10000 ||
-               signedCbid ==
-                   CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_ptsz_v10000);
-        }
+        // Graph launches are rate-limited via a separate bucket.
+        const bool isGraphLaunch =
+            cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch ||
+            cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz;
 
         // Rate limit via per-class buckets (eager vs graph). Skip when this
         // launch's context is PC sampling, whichever thread opened the window:
@@ -1773,8 +1725,8 @@ private:
         }
 
         profiler.outstandingEvents++;
-        // Emit USDT probe with signed cbid (negative for driver, positive for
-        // runtime)
+        // Emit the USDT probe with the negated driver cbid; every launch is
+        // reported by its driver callback.
         PARCAGPU_CUDA_CORRELATION(correlationId, signedCbid, name);
 
         // Insert into correlation filter so we can match kernel activities

@@ -221,7 +221,7 @@ void captureEvent(uint16_t kind, uint32_t domainId, uint64_t rangeId,
   struct nvtx_event *ev = &s->events[i];
   ev->timestamp_ns = nowNs();
   ev->tid = static_cast<uint32_t>(syscall(SYS_gettid));
-  ev->correlation_id = currentRuntimeCorrelationId();
+  ev->correlation_id = currentLaunchCorrelationId();
   ev->domain_id = domainId;
   ev->kind = kind;
   ev->flags = 0;

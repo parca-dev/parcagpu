@@ -13,8 +13,10 @@
 // observe behavior in this environment.
 
 #define _GNU_SOURCE // dladdr
+#include <cupti.h>
 #include <dlfcn.h>
 #include <gnu/libc-version.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +27,13 @@
 #include <nvtx3/nvToolsExt.h>
 
 #include "../src/nvtx.h"
+
+// From mock_cupti.c, which this test links: the callback parcagpu subscribed
+// and whether it enabled a (domain, cbid), as real CUPTI would dispatch it.
+extern CUpti_CallbackFunc __cupti_runtime_api_callback;
+extern void *__cupti_runtime_api_userdata;
+extern int __mock_cupti_is_callback_enabled(CUpti_CallbackDomain domain,
+                                            CUpti_CallbackId cbid);
 
 // ---- A fake NVTX client ----------------------------------------------------
 
@@ -112,6 +121,31 @@ typedef void (*ForceCapFn_t)(int);
 typedef uint64_t (*StatFn_t)(void);
 typedef void (*ResetFn_t)(void);
 typedef const char *(*LastEventFn_t)(struct nvtx_event *);
+
+// Fires a driver launch's ENTER and EXIT through parcagpu's CUPTI callback.
+static void driverLaunch(CUpti_CallbackId cbid, uint32_t correlationId) {
+  CUpti_CallbackData cb;
+  memset(&cb, 0, sizeof(cb));
+  cb.correlationId = correlationId;
+  cb.functionName = "cuLaunchKernel";
+  cb.symbolName = "mock_kernel";
+  cb.callbackSite = CUPTI_API_ENTER;
+  __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
+                               CUPTI_CB_DOMAIN_DRIVER_API, cbid, &cb);
+  cb.callbackSite = CUPTI_API_EXIT;
+  __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
+                               CUPTI_CB_DOMAIN_DRIVER_API, cbid, &cb);
+}
+
+static PushA_t g_threadPush;
+static Pop_t g_threadPop;
+
+static void *pushOnFreshThread(void *arg) {
+  (void)arg;
+  g_threadPush("other_thread");
+  g_threadPop();
+  return NULL;
+}
 
 static void fail(const char *what) {
   fprintf(stderr, "FAIL: %s\n", what);
@@ -350,6 +384,59 @@ int main(void) {
   else
     EXPECT(inj == NULL, "NVTX_INJECTION64_PATH should stay unset before glibc "
                         "2.41");
+
+  // -------- Case 11: launches come from driver callbacks only, and NVTX ----
+  // events carry the correlation ID of their thread's latest launch.
+  EXPECT(__cupti_runtime_api_callback != NULL, "no CUPTI subscription");
+  EXPECT(
+      __mock_cupti_is_callback_enabled(CUPTI_CB_DOMAIN_DRIVER_API,
+                                       CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel),
+      "driver cuLaunchKernel should be subscribed");
+  EXPECT(__mock_cupti_is_callback_enabled(
+             CUPTI_CB_DOMAIN_DRIVER_API, CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch),
+         "driver cuGraphLaunch should be subscribed");
+  EXPECT(!__mock_cupti_is_callback_enabled(
+             CUPTI_CB_DOMAIN_RUNTIME_API,
+             CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernel_v7000),
+         "runtime cudaLaunchKernel should not be subscribed");
+  EXPECT(!__mock_cupti_is_callback_enabled(
+             CUPTI_CB_DOMAIN_RUNTIME_API,
+             CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_v10000),
+         "runtime cudaGraphLaunch should not be subscribed");
+
+  force(1);
+  reset();
+  pushA("before_launch");
+  last(&ev);
+  EXPECT(ev.correlation_id == 0, "no launch yet, correlation id should be 0");
+  pop();
+
+  driverLaunch(CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel, 4242);
+  pushA("after_launch");
+  last(&ev);
+  EXPECT(ev.correlation_id == 4242,
+         "event after a launch should carry its correlation id");
+  pop();
+  last(&ev);
+  EXPECT(ev.correlation_id == 4242, "still the latest launch at pop");
+
+  driverLaunch(CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch, 4243);
+  markA("after_graph_launch");
+  last(&ev);
+  EXPECT(ev.correlation_id == 4243,
+         "event after a graph launch should carry its correlation id");
+
+  // A thread that never launched carries 0, not another thread's launch.
+  g_threadPush = pushA;
+  g_threadPop = pop;
+  pthread_t t;
+  EXPECT(pthread_create(&t, NULL, pushOnFreshThread, NULL) == 0,
+         "pthread_create");
+  pthread_join(t, NULL);
+  last(&ev);
+  EXPECT(ev.kind == NVTX_KIND_RANGE_POP && ev.correlation_id == 0,
+         "a thread with no launch should carry correlation id 0");
+  force(0);
 
   fprintf(stderr, "PASS\n");
   return 0;

@@ -329,6 +329,7 @@ if(BUILD_TESTS)
     )
     target_link_libraries(test_nvtx
         dl
+        pthread
         -Wl,--no-as-needed
         cuda_mock
         cupti_mock

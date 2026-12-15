@@ -114,8 +114,9 @@ no agent, or once the agent's lease expires, parcagpu runs on its environment.
 ## USDT probes
 
 Defined in `src/probes.d`, provider `parcagpu`. `cbid` is signed: negative for
-the driver API, positive for the runtime API. Timestamps are
-`CLOCK_MONOTONIC` ns.
+the driver API, positive for the runtime API. `cuda_correlation` reports the
+driver launch, also under a runtime launch, so its cbid is negative.
+Timestamps are `CLOCK_MONOTONIC` ns.
 
 | Probe | Arguments | Description |
 |---|---|---|
