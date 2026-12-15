@@ -306,6 +306,10 @@ static int __pc_started[MOCK_MAX_CTX + 1];
 static int __pc_starts, __pc_stops, __pc_bad_starts, __pc_bad_stops;
 static int __pc_cur_started, __pc_max_started;
 static int __pc_getdata_unknown;
+// cuptiGetSassToSourceCorrelation calls, and those passed a module's copy of
+// the cubin after that module was unloaded (MOCK_CUBIN_RELOAD).
+static int __sass_lookups, __sass_unloaded_cubin;
+static const char *__unloaded_cubin;
 // MOCK_PC_UNKNOWN_CTX=<id>: GetData on that context returns
 // CUPTI_ERROR_UNKNOWN, as real CUPTI does when another process is already
 // sampling the GPU. Starts on it are counted to check the profiler backs off.
@@ -398,10 +402,12 @@ void __mock_pc_report(void) {
           "[MOCK_CUPTI] pc_sampling summary: starts=%d stops=%d "
           "bad_starts=%d bad_stops=%d max_concurrent=%d still_started=%d "
           "getdata_unknown=%d unknown_ctx_starts=%d "
-          "enables_in_context_created=%d\n",
+          "enables_in_context_created=%d sass_lookups=%d "
+          "sass_unloaded_cubin=%d\n",
           __pc_starts, __pc_stops, __pc_bad_starts, __pc_bad_stops,
           __pc_max_started, __pc_cur_started, __pc_getdata_unknown,
-          __pc_unknown_ctx_starts, __pc_enables_in_context_created);
+          __pc_unknown_ctx_starts, __pc_enables_in_context_created,
+          __sass_lookups, __sass_unloaded_cubin);
 }
 
 CUptiResult cuptiPCSamplingEnable(CUpti_PCSamplingEnableParams *params) {
@@ -656,6 +662,9 @@ CUptiResult cuptiGetCubinCrc(CUpti_GetCubinCrcParams *params) {
 // when debug info is missing).
 CUptiResult cuptiGetSassToSourceCorrelation(
     CUpti_GetSassToSourceCorrelationParams *params) {
+  __atomic_fetch_add(&__sass_lookups, 1, __ATOMIC_RELAXED);
+  if (__unloaded_cubin && params->cubin == __unloaded_cubin)
+    __atomic_fetch_add(&__sass_unloaded_cubin, 1, __ATOMIC_RELAXED);
   for (size_t i = 0; i < NUM_MOCK_SAMPLES; i++) {
     MockPCSample *s = &__mock_samples[i];
     if (params->pcOffset == s->pcOffset && params->functionName &&
@@ -671,6 +680,29 @@ CUptiResult cuptiGetSassToSourceCorrelation(
   params->fileName = NULL;
   params->dirName = NULL;
   return CUPTI_SUCCESS;
+}
+
+// MOCK_CUBIN_RELOAD=1: after the module above, load the same cubin into a
+// second module and unload the first, as a JIT or a multi-device process can.
+// CUPTI hands each module its own copy of the cubin and frees it when that
+// module unloads; lookups through the first module's copy are counted.
+static void __mock_reload_module(CUpti_ResourceData *resData,
+                                 CUpti_ModuleResourceData *modData) {
+  char *copy = (char *)malloc(modData->cubinSize);
+  memcpy(copy, modData->pCubin, modData->cubinSize);
+  fprintf(stderr, "[MOCK_CUPTI] Loading the cubin again (%p), unloading %p\n",
+          (void *)copy, (const void *)modData->pCubin);
+  CUpti_ModuleResourceData second = *modData;
+  second.pCubin = copy;
+  resData->resourceDescriptor = &second;
+  __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
+                               CUPTI_CB_DOMAIN_RESOURCE,
+                               CUPTI_CBID_RESOURCE_MODULE_LOADED, resData);
+  resData->resourceDescriptor = modData;
+  __cupti_runtime_api_callback(
+      __cupti_runtime_api_userdata, CUPTI_CB_DOMAIN_RESOURCE,
+      CUPTI_CBID_RESOURCE_MODULE_UNLOAD_STARTING, resData);
+  __unloaded_cubin = modData->pCubin;
 }
 
 // =========================================================================
@@ -739,6 +771,8 @@ void __mock_cupti_fire_resource_callbacks(int num_contexts) {
     __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
                                  CUPTI_CB_DOMAIN_DRIVER_API,
                                  CUPTI_DRIVER_TRACE_CBID_cuModuleLoad, &loadCb);
+  if (getenv("MOCK_CUBIN_RELOAD"))
+    __mock_reload_module(&resData, &modData);
 }
 
 CUptiResult cuptiActivityDisable(CUpti_ActivityKind kind) {
