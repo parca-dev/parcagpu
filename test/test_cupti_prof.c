@@ -33,6 +33,7 @@ typedef struct {
   uint64_t duration;        // Run for N seconds (default: 5)
   bool stress;              // Stress mode: no sleeps, fire as fast as possible
   int sync_us;              // Per-iteration stream sync blocking time (0 = off)
+  const char *symbol;       // Kernel launch callbacks' symbolName (NULL = none)
 } TestConfig;
 
 void print_usage(const char *prog) {
@@ -73,6 +74,8 @@ void print_usage(const char *prog) {
       "  --sync-us=N           After each launch iteration, block N us in a\n");
   fprintf(stderr, "                        stream sync (alternating "
                   "runtime/driver; default: 0)\n");
+  fprintf(stderr, "  --symbol=NAME         Symbol name kernel launch callbacks "
+                  "report (default: none)\n");
   fprintf(stderr, "  --help, -h            Show this help message\n");
   fprintf(stderr, "\nExamples:\n");
   fprintf(stderr, "  # Simple test (backward compatible)\n");
@@ -158,6 +161,8 @@ TestConfig parse_args(int argc, char **argv, const char **lib_path) {
       config.stress = true;
     } else if (strncmp(argv[i], "--sync-us=", 10) == 0) {
       config.sync_us = atoi(argv[i] + 10);
+    } else if (strncmp(argv[i], "--symbol=", 9) == 0) {
+      config.symbol = argv[i] + 9;
     } else {
       fprintf(stderr, "Unknown option: %s\n", argv[i]);
       print_usage(argv[0]);
@@ -434,6 +439,10 @@ static __thread bool tls_should_generate_activities;
 // the kernel activity's deviceId.
 static int g_num_gpus = 1;
 
+// Symbol name of every driver kernel launch (--symbol), as CUPTI reports it in
+// launch callbacks; the mock kernel's name when unset.
+static const char *g_symbol = NULL;
+
 static CUcontext mock_context_for(uint32_t correlationId) {
   return (CUcontext)(uintptr_t)(1 + correlationId % (uint32_t)g_num_gpus);
 }
@@ -478,13 +487,13 @@ NOINLINE CUresult cuLaunchKernel(CUfunction f, unsigned int gridDimX,
   // DRIVER ENTER callback
   tls_cbdata.callbackSite = CUPTI_API_ENTER;
   tls_cbdata.correlationId = tls_correlation_id;
-  tls_cbdata.symbolName = kMockKernelName;
+  tls_cbdata.symbolName = g_symbol ? g_symbol : kMockKernelName;
   fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API,
                       CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel, &tls_cbdata);
 
   // DRIVER EXIT callback
   tls_cbdata.callbackSite = CUPTI_API_EXIT;
-  tls_cbdata.symbolName = kMockKernelName;
+  tls_cbdata.symbolName = g_symbol ? g_symbol : kMockKernelName;
   fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API,
                       CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel, &tls_cbdata);
 
@@ -1076,6 +1085,7 @@ int main(int argc, char **argv) {
 
   g_num_gpus = config.num_gpus > 0 ? config.num_gpus : 1;
   g_sync_us = config.sync_us;
+  g_symbol = config.symbol;
   fprintf(stderr, "[Process %d] Loading library: %s\n", proc_id, lib_path);
   fprintf(stderr, "[Process %d] Configuration:\n", proc_id);
   fprintf(stderr, "  Processes: %d\n", config.num_procs);
