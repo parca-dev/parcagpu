@@ -74,6 +74,8 @@ variable or an invalid value is logged as a warning (see [Logging](#logging)).
 |---|---|---|
 | `PARCAGPU_RATE_LIMIT` | 100 / GPUs | Kernel launches per second per thread that reach the probes (token bucket). Split across the machine's GPUs (`/proc/driver/nvidia/gpus`, not only those the process sees), so with a launching thread per GPU the machine sends about 100/s: 12.5 per thread on 8 GPUs. |
 | `PARCAGPU_GRAPH_RATE_LIMIT` | 20 / GPUs | The same for graph launches (`cuGraphLaunch`, `cudaGraphLaunch`), from a separate bucket, so graph replays can't flood the probes and eager bursts can't starve graphs. |
+| `PARCAGPU_KERNEL_ACTIVITY_WINDOW_MS` | 10 | CUPTI kernel activity, which times kernels for `kernel_executed`, `activity_batch` and `kernel_stats`, adds about 3 µs of host time to every kernel launch. So it is on only in windows this long, a gap apart, and the rate limits above sample launches in the windows. A window lasts until it has seen 64 launches, so a process that launches rarely keeps it on. CUPTI collects a graph's kernel times only at its next launch with kernel activity on, and launches with it off move their end, so a graph launch whose graph is next launched between windows is dropped, and the next launch of a graph whose last recorded launch is sampled opens a window. `kernel_stats` then cover the windows, scaled up (`KERNEL_STATS_FLAG_SAMPLED`), kernel and graph launches apart. Kernel activity is off while no consumer is attached to `cuda_correlation`, and while PC sampling is enabled. |
+| `PARCAGPU_KERNEL_ACTIVITY_GAP_MS` | 90 | The gap between kernel activity windows. 0 keeps kernel activity on for every launch, with exact `kernel_stats`. |
 | `PARCAGPU_PC_SAMPLING_RATE` | unset | Set to enable PC sampling: target samples per second, reached by adjusting each window's dice-roll probability. 0 enables it at a fixed probability. Needs access to the GPU performance counters: CAP_SYS_ADMIN, or the driver loaded with `NVreg_RestrictProfilingToAdminUsers=0`; without it parcagpu keeps PC sampling off. |
 | `PARCAGPU_SAMPLING_FACTOR` | 20 | PC sampling period, 2^factor cycles per SM, 5-31. Applied instead of CUPTI's per-GPU default (10 on a GB10). |
 | `PARCAGPU_PC_HW_BUFFER_MB` | unset | CUPTI's PC sampling hardware buffer in MB, up to 4096. Unset, 0 or out of range: CUPTI's 512 MB. On a GB10, forcing any size has made PC sampling return no data. |
@@ -102,7 +104,7 @@ checks first. A 0 leaves the setting to the environment.
 | PC hardware buffer, 1-4096 MB | `PARCAGPU_PC_HW_BUFFER_MB` | Taken at a context's next PC sampling setup: a granted device's next launch outside a window, otherwise when granted. Reported. |
 | Metadata refresh | `PARCAGPU_METADATA_REFRESH_MS` | From the next launch; lowering it refreshes at once. |
 | Blocking threshold, 1 µs-1 s | `PARCAGPU_BLOCKING_THRESHOLD_US` | From the next blocking call. The environment's 0 (every call) has no equivalent. |
-| Features `kernel_stats` and `blocking_calls` | none (`kernel_stats` is on without an agent, `blocking_calls` off) | Each is off unless the agent sets its bit (`PARCAGPU_FEATURE_*`). Reported. |
+| Features `kernel_stats`, `blocking_calls` and `all_kernels` | `PARCAGPU_KERNEL_ACTIVITY_GAP_MS=0` for `all_kernels` (`kernel_stats` is on without an agent, `blocking_calls` off) | Each is off unless the agent sets its bit (`PARCAGPU_FEATURE_*`). `all_kernels` keeps kernel activity on for every launch instead of in windows. Reported. |
 
 parcagpu acknowledges a configuration once it takes effect, so an ack with a
 device off means its GPU is free. A small thread does this within ~100 ms even
@@ -120,9 +122,9 @@ the driver API, positive for the runtime API. Timestamps are
 | Probe | Arguments | Description |
 |---|---|---|
 | `cuda_correlation` | correlationId, cbid, name | A launch (kernel or graph), from the launching thread so the CPU stack is the caller's. Rate limited. |
-| `kernel_executed` | start, end, correlationId, deviceId, streamId, graphId, graphNodeId, name | Timing of a kernel whose launch passed the rate limit. |
+| `kernel_executed` | start, end, correlationId, deviceId, streamId, graphId, graphNodeId, name | Timing of a kernel whose launch passed the rate limit, in a kernel activity window. |
 | `activity_batch` | ptrs, count | The same kernels as raw CUPTI activity records. |
-| `kernel_stats` | header, entries, count | Exact kernel counts and summed durations per device, stream and kernel name, counted before rate limiting. Deltas, at most once a second and at exit; more than 256 entries split across firings. Under the agent, only with `PARCAGPU_FEATURE_KERNEL_STATS`. Layouts: `src/kernel_stats.h`, `ebpf/cupti_bpf.h`. |
+| `kernel_stats` | header, entries, count | Kernel counts and summed durations per device, stream and kernel name, counted before rate limiting: exact with kernel activity on for every launch, else scaled up from its windows and flagged `KERNEL_STATS_FLAG_SAMPLED`. Deltas, at most once a second and at exit; more than 256 entries split across firings. Under the agent, only with `PARCAGPU_FEATURE_KERNEL_STATS`. Layouts: `src/kernel_stats.h`, `ebpf/cupti_bpf.h`. |
 | `cuda_blocking_call` | startNs, endNs, cbid, deviceId, weightNs | A CUDA call that blocked the host thread: GPU waits (synchronize, sync memcpy, free, stream and event queries), device and pinned allocation, VMM map and unmap, module loading, graph instantiate, update and upload. Async enqueues are excluded. Fired inside the call. `deviceId` is `UINT32_MAX` if unknown; `weightNs` is the time the sample stands for (see `PARCAGPU_BLOCKING_THRESHOLD_US`). Agent only: on while the agent sets `PARCAGPU_FEATURE_BLOCKING_CALLS`. |
 | `pc_sample_batch` | records, count, deviceId | PC sampling records. |
 | `stall_reason_map` | names, count | Stall reason names. Metadata. |
@@ -289,6 +291,8 @@ src/
   pc_gate.cpp         PC sampling gate
   agent_ctl.cpp       Control from parca-agent; schema in parcagpu_ctl.h
   procctl.h           Vendored procctl (process side)
+  graph_launches.cpp  Graph launches whose kernel records are stale
+  kernel_activity.cpp Kernel activity windows
   kernel_stats.cpp    kernel_stats probe
   device_info.cpp     device_info probe
   nvtx_*.cpp          NVTX injection and collector

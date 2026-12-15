@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <time.h>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "agent_ctl.h"
+#include "kernel_activity.h"
 #include "log.h"
 #include "parcagpu_ctl.h"
 
@@ -57,9 +59,13 @@ struct KeyHash {
   }
 };
 
+// Kernels of kernel launches (eager) and of graph launches apart: they scale
+// differently (kernel_activity::Switch::scale).
 struct Slot {
   uint64_t executions = 0;
   uint64_t totalNs = 0;
+  uint64_t graphExecutions = 0;
+  uint64_t graphNs = 0;
 };
 
 struct Interval {
@@ -72,6 +78,10 @@ std::mutex g_mutex;
 Interval g_interval;       // guarded by g_mutex
 uint64_t g_lastEmitNs = 0; // guarded by g_mutex
 uint32_t g_seq = 0;        // guarded by g_mutex
+// Launch counts at the last firing that had recorded launches, and the scale
+// it used; guarded by g_mutex.
+kernel_activity::Switch::Launches g_lastLaunches;
+kernel_activity::Switch::Scale g_lastScale{1.0, 1.0};
 
 uint64_t nowNs() {
   struct timespec ts;
@@ -79,18 +89,49 @@ uint64_t nowNs() {
   return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
 }
 
-void fire(Interval &iv, uint32_t seq) {
+// How much to scale counts by: launches since the last firing over those of
+// them whose records count (recorded by kernel activity and not dropped as
+// stale), 1 while every launch counts. Records arrive up to a flush period
+// after their launch (graph records: at the graph's next recorded launch),
+// so this is an estimate for one firing; over several it evens out. Under
+// g_mutex.
+kernel_activity::Switch::Scale scaleLocked() {
+  const auto l = kernel_activity::global().launches();
+  const auto s = kernel_activity::Switch::scale(g_lastLaunches, l);
+  // A class with no counted launches since the last firing keeps its scale
+  // and its starting counts: its records are of launches counted before.
+  if (s.eager != 0) {
+    g_lastScale.eager = s.eager;
+    g_lastLaunches.all = l.all;
+    g_lastLaunches.recorded = l.recorded;
+  }
+  if (s.graph != 0) {
+    g_lastScale.graph = s.graph;
+    g_lastLaunches.graphAll = l.graphAll;
+    g_lastLaunches.graphRecorded = l.graphRecorded;
+    g_lastLaunches.graphDropped = l.graphDropped;
+  }
+  return g_lastScale;
+}
+
+void fire(Interval &iv, uint32_t seq, kernel_activity::Switch::Scale scale) {
   Header header{};
   header.startNs = iv.startNs;
   header.endNs = iv.endNs;
   header.seq = seq;
-  header.flags = kFlagStableNames;
+  header.flags = kFlagStableNames |
+                 (scale.eager != 1.0 || scale.graph != 1.0 ? kFlagSampled : 0);
 
   std::vector<Entry> entries;
   entries.reserve(iv.slots.size());
   for (const auto &[key, slot] : iv.slots) {
-    entries.push_back(Entry{key.deviceId, key.streamId, slot.executions,
-                            slot.totalNs, key.name});
+    entries.push_back(Entry{
+        key.deviceId, key.streamId,
+        (uint64_t)std::llround(double(slot.executions) * scale.eager +
+                               double(slot.graphExecutions) * scale.graph),
+        (uint64_t)std::llround(double(slot.totalNs) * scale.eager +
+                               double(slot.graphNs) * scale.graph),
+        key.name});
   }
   std::vector<const Entry *> ptrs;
   ptrs.reserve(entries.size());
@@ -102,8 +143,16 @@ void fire(Interval &iv, uint32_t seq) {
         uint32_t(std::min<size_t>(kMaxEntriesPerFiring, ptrs.size() - off));
     fireKernelStats(&header, ptrs.data() + off, n);
   }
-  PLOG_DEBUG(kLogComponent, "kernel_stats: seq=%u entries=%zu", seq,
-             entries.size());
+  uint64_t executions = 0, totalNs = 0;
+  for (const auto &e : entries) {
+    executions += e.executions;
+    totalNs += e.totalNs;
+  }
+  PLOG_DEBUG(kLogComponent,
+             "kernel_stats: seq=%u entries=%zu executions=%lu total_ms=%.3f "
+             "scale=%.2f graph_scale=%.2f",
+             seq, entries.size(), (unsigned long)executions, totalNs / 1e6,
+             scale.eager, scale.graph);
 }
 
 } // namespace
@@ -154,8 +203,13 @@ void record(const CUpti_ActivityKernel5 *k) {
 
   std::lock_guard<std::mutex> lock(g_mutex);
   auto &slot = g_interval.slots[key];
-  slot.executions++;
-  slot.totalNs += dur;
+  if (k->graphId != 0) {
+    slot.graphExecutions++;
+    slot.graphNs += dur;
+  } else {
+    slot.executions++;
+    slot.totalNs += dur;
+  }
   g_interval.startNs = std::min(g_interval.startNs, k->start);
   g_interval.endNs = std::max(g_interval.endNs, k->end);
 }
@@ -163,6 +217,7 @@ void record(const CUpti_ActivityKernel5 *k) {
 void maybeEmit(bool force) {
   Interval iv;
   uint32_t seq;
+  kernel_activity::Switch::Scale scale;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     const uint64_t now = nowNs();
@@ -172,11 +227,12 @@ void maybeEmit(bool force) {
       return;
     g_lastEmitNs = now;
     seq = g_seq++;
+    scale = scaleLocked();
     std::swap(iv, g_interval);
   }
   // Fire outside the lock. A consumer that detached since record() simply
   // misses this firing.
-  fire(iv, seq);
+  fire(iv, seq, scale);
 }
 
 } // namespace parcagpu::kernel_stats

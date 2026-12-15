@@ -8,12 +8,16 @@
 
 #include <cupti.h>
 
-// Exact kernel execution counts and durations, independent of the rate
-// limiter that decides which launches get a CPU stack and a kernel_executed
-// probe.
+// Kernel execution counts and durations, independent of the rate limiter
+// that decides which launches get a CPU stack and a kernel_executed probe.
 //
 // Every kernel activity record CUPTI hands to completeBuffer is counted here
-// before the correlation filter drops the unsampled ones. Counts accumulate
+// before the correlation filter drops the unsampled ones. They are exact
+// while kernel activity is on for every launch; with kernel activity windows
+// (kernel_activity.h) they count the kernels of launches in the windows,
+// scaled up by all launches over those in the windows (kernel and graph
+// launches apart, and leaving out graph launches whose records are stale,
+// see graph_launches.h), and carry kFlagSampled. Counts accumulate
 // per (device, stream, kernel name) and leave through the kernel_stats probe
 // as deltas: at most once a second from completeBuffer, and once more from
 // cleanup after the final flush. Nothing is counted while no consumer is
@@ -36,6 +40,9 @@ struct Header {
 // before it was added) the name is a copy that is freed when the probe
 // returns and must be read during the probe.
 constexpr uint32_t kFlagStableNames = 1u << 0;
+// Counts and durations are estimates scaled up from kernel activity windows,
+// not exact (PARCAGPU_FEATURE_ALL_KERNELS unset).
+constexpr uint32_t kFlagSampled = 1u << 1;
 static_assert(sizeof(Header) == 24, "kernel_stats header ABI");
 
 struct Entry {
