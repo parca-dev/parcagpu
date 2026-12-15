@@ -18,10 +18,11 @@ records ranges and marks from torch.cuda.nvtx, the Python `nvtx` package,
 TensorRT-LLM, cuDNN and others, while a consumer is attached to
 `nvtx_event_batch`. Each NVTX client loads its injection on its first NVTX call,
 often at import time before CUDA initializes, and a client that finds none stays
-a no-op. So set `NVTX_INJECTION64_PATH` in the launcher. parcagpu sets it at
-`cuInit` if unset, which only covers clients that haven't called NVTX yet. The
-slot holds one library, so this can't be combined with Nsight Systems' NVTX
-capture.
+a no-op. So set `NVTX_INJECTION64_PATH` in the launcher. On glibc 2.41 and
+later parcagpu sets it at `cuInit` if unset, which only covers clients that
+haven't called NVTX yet; older glibc frees the environment under threads
+reading it when a variable is added, so there it is left unset. The slot holds
+one library, so this can't be combined with Nsight Systems' NVTX capture.
 
 ### Bundled CUPTI
 
