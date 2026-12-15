@@ -56,6 +56,10 @@ thread_local bool t_counted = false; // its outermost one is in g_inside
 thread_local int t_closed = 0;       // Closed nesting on this thread
 thread_local bool t_parked = false;  // left g_inside to close the gate
 thread_local bool t_bypass = false;
+// Bumped by reset(): a thread whose count is from an older generation starts
+// again from zero (forget()).
+std::atomic<uint64_t> g_generation{0};
+thread_local uint64_t t_generation = 0;
 
 std::atomic<uint64_t> g_closes{0}, g_timeouts{0}, g_waitNs{0}, g_maxWaitNs{0},
     g_maxHeldNs{0}, g_windowWaits{0}, g_maxWindowWaitNs{0}, g_overdueCloses{0},
@@ -223,9 +227,28 @@ bool enabled() { return g_enabled.load(std::memory_order_acquire); }
 
 void setOverdueHandler(OverdueHandler fn) { g_overdue.store(fn); }
 
+// Drops this thread's count of the driver calls it is inside if reset() ran
+// since it last passed: their EXIT callbacks may never come.
+static inline void forgetStale() {
+  const uint64_t gen = g_generation.load(std::memory_order_acquire);
+  if (t_generation == gen)
+    return;
+  t_generation = gen;
+  t_depth = 0;
+  t_counted = false;
+}
+
+void reset() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_generation.fetch_add(1, std::memory_order_acq_rel);
+  g_inside.store(0);
+  g_cv.notify_all();
+}
+
 void enter(CUpti_CallbackId cbid, bool internal) {
   if (!g_enabled.load(std::memory_order_relaxed))
     return;
+  forgetStale();
   if (t_depth++ > 0 || t_closed > 0 || isExempt(cbid))
     return;
   g_inside.fetch_add(1);
@@ -235,7 +258,10 @@ void enter(CUpti_CallbackId cbid, bool internal) {
 }
 
 void exit(CUpti_CallbackId) {
-  if (!g_enabled.load(std::memory_order_relaxed) || t_depth == 0)
+  if (!g_enabled.load(std::memory_order_relaxed))
+    return;
+  forgetStale();
+  if (t_depth == 0)
     return;
   if (--t_depth > 0 || !t_counted)
     return;

@@ -131,6 +131,35 @@ public:
   // capture, which they'd invalidate.
   bool (*captureFree)() = nullptr;
 
+  // CUPTI attributes PC samples only in modules it knows: those loaded
+  // before it attached to the process, and those whose first launch since
+  // then came while PC sampling was enabled on their context. It counts
+  // samples in any other module as non-user samples and drops them. So under
+  // agent control, where a context is set up only once granted, a process
+  // that launched its kernels before that would report none of them.
+  // If set, detaches CUPTI from the process (cuptiFinalize): it then learns
+  // the loaded modules again, and a context set up right after, before any
+  // of them launches again, samples them all. Called by prepare(), on the
+  // launching thread with the gate closed, before setting up a context when
+  // no context has PC sampling on and a module loaded where it was off;
+  // true if CUPTI detached. The profiler attaches it again later, outside
+  // any callback.
+  bool (*reattachCupti)() = nullptr;
+
+  // A module loaded into `context` (MODULE_LOADED).
+  void noteModuleLoaded(CUcontext context);
+  // `context` is being destroyed, with its modules.
+  void forgetModules(CUcontext context);
+
+  // Copies every loaded cubin parcagpu points at into its own memory: the
+  // images MODULE_LOADED reports belong to CUPTI, which frees them when it
+  // detaches (reattachCupti). Before a detach.
+  void keepCubinCopies();
+
+  // Whether a context has PC sampling enabled, which holds kernel activity
+  // off (holdKernelActivity()).
+  bool kernelActivityHeld();
+
   // Before sampling on `context` (current, on a launch) where it may sample:
   // enables and configures it if it isn't yet (under agent control, contexts
   // are set up only once granted), re-arms it if it was unavailable or failed
@@ -147,6 +176,9 @@ public:
   // let go of it entirely for another to sample. False if that couldn't be
   // done yet (the gate didn't close): call again, commit() is idempotent.
   bool applyAgentConfig(const std::function<void()> &commit);
+  // Only commits an agent configuration (under pcSamplingMutex, as
+  // applyAgentConfig), so that no start it no longer allows can follow.
+  void commitAgentConfig(const std::function<void()> &commit);
   // Stops what the agent no longer allows; returns those contexts.
   std::vector<CUcontext> stopDisallowedLocked();
 
@@ -208,6 +240,15 @@ private:
   void holdKernelActivity();
   void releaseKernelActivity();
 
+  // See reattachCupti. Contexts modules loaded into, under contextMutex.
+  std::set<CUcontext> moduleContexts;
+  // A module loaded into a context without PC sampling on since CUPTI last
+  // attached: CUPTI won't attribute its samples if it launches before then.
+  std::atomic<bool> modulesUnknown{false};
+  // Detaches CUPTI before `context` is set up, if that makes CUPTI learn
+  // modules it would otherwise not attribute. With the gate closed.
+  void reattachIfModulesUnknown(CUcontext context);
+
   // Contexts currently sampling (between a successful start and its stop).
   // Protected by pcSamplingMutex; numSampling mirrors its size so the
   // per-callback isSampling() check skips the lock when nothing samples.
@@ -251,6 +292,9 @@ private:
     std::vector<const char *> copies;
   };
   std::vector<CubinRef> loadedCubins;
+  // Cubin images kept by keepCubinCopies(), by CRC; loadedCubins and
+  // cubinCrcToCubinData point into them. Protected by contextMutex.
+  std::map<uint64_t, std::string> cubinCopies;
 
   // Per-device GPU configuration, replayed alongside cubins so the agent can
   // convert PC sample counts to nanoseconds (needs sampling factor, GPU clock).

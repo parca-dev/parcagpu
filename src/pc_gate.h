@@ -52,6 +52,13 @@ constexpr uint64_t kOverdueCloseTimeoutNs = 10'000'000ULL;
 void enable();
 bool enabled();
 
+// Forgets every driver call in flight, for when callbacks stopped for a
+// while (CUPTI detached and attached again, see reattachCupti): their ENTER
+// was counted, but their EXIT callback never comes. Calls in flight from
+// here on aren't counted, as when the gate is first enabled. Call with no
+// window open and the gate not closed.
+void reset();
+
 // Closes the window on ctx (stops sampling, which disowns it), closing the
 // gate for at most kOverdueCloseTimeoutNs, without backoff; true if it did.
 // Called from a waiting thread at its ENTER, with no gate lock held.

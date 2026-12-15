@@ -225,7 +225,10 @@ are no PC sampling state changes while any thread captures:
 window, and agent configurations that must wait are retried.
 
 The cost: each window stalls other threads for 50-300 ms, gate or no gate. That
-is why PC sampling is opt in, and under agent control runs only when granted.
+is why PC sampling is opt in, and under agent control runs only when granted. A
+process under agent control loads `libnvperf_host.so` and turns the gate on
+only when the agent first grants it a device, so processes never granted pay
+for neither.
 
 ## Building
 
