@@ -34,6 +34,12 @@ CUptiResult cuptiActivityFlushPeriod(uint32_t period) {
   return CUPTI_SUCCESS;
 }
 
+CUptiResult cuptiActivityEnableLatencyTimestamps(uint8_t enable) {
+  fprintf(stderr, "[MOCK_CUPTI] cuptiActivityEnableLatencyTimestamps(%u)\n",
+          enable);
+  return CUPTI_SUCCESS;
+}
+
 CUptiResult cuptiGetResultString(CUptiResult result, const char **str) {
   static const char *success = "CUPTI_SUCCESS";
   static const char *error = "CUPTI_ERROR";
