@@ -32,15 +32,24 @@ inline bool isKernelLaunch(CUpti_CallbackDomain domain, CUpti_CallbackId cbid) {
   }
 }
 
-// The kernel name for a kernel launch, else the API function name. CUPTI
-// only sets symbolName for kernel launches; for other calls, such as
-// cudaGraphLaunch, it isn't always null and can point anywhere.
+// The name to report for a runtime or driver API callback: the kernel name for
+// a kernel launch, else the API function name. CUPTI's symbolName is only
+// trustworthy for driver kernel launches. For other calls, such as
+// cudaGraphLaunch, it isn't always null and can point anywhere. For runtime
+// kernel launches it can be garbage too: the first cudaLaunchKernel on a new
+// thread has been seen with symbolName 0x8000000001 at both ENTER and EXIT,
+// while the cuLaunchKernel under it had the right name. So a runtime launch
+// takes driverName, the name callbackName gave the driver launch it made (same
+// correlation ID), or null if there was none; symbolName is never read.
 inline const char *callbackName(CUpti_CallbackDomain domain,
                                 CUpti_CallbackId cbid,
-                                const CUpti_CallbackData *cbdata) {
-  if (isKernelLaunch(domain, cbid) && cbdata->symbolName)
-    return cbdata->symbolName;
-  return cbdata->functionName;
+                                const CUpti_CallbackData *cbdata,
+                                const char *driverName) {
+  if (!isKernelLaunch(domain, cbid))
+    return cbdata->functionName;
+  if (domain == CUPTI_CB_DOMAIN_RUNTIME_API)
+    return driverName ? driverName : cbdata->functionName;
+  return cbdata->symbolName ? cbdata->symbolName : cbdata->functionName;
 }
 
 } // namespace parcagpu
