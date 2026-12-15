@@ -226,6 +226,9 @@ private:
   // success from enable/start there and fails only GetData/Stop with
   // CUPTI_ERROR_UNKNOWN; we stop and never restart those contexts.
   proton::ThreadSafeSet<uint32_t> contextUnavailable;
+  // Contexts already warned that CUPTI attributes none of their samples
+  // (collectData).
+  proton::ThreadSafeSet<uint32_t> contextNonUserWarned;
   // Configuration gen each context was last re-armed for (prepare()).
   proton::ThreadSafeMap<uint32_t, uint64_t> contextRearmGen;
   std::mutex reconfigMutex{}; // one prepare() re-configures at a time
@@ -246,6 +249,9 @@ private:
     size_t size;
     uint64_t lastEmittedNs; // monotonic; for emitMetadata staleness check
     std::string path;       // Optional original file, not a copy or disk cache.
+    // CUPTI's copy of the cubin in each module loaded from it, freed when
+    // that module unloads; data is the first.
+    std::vector<const char *> copies;
   };
   std::vector<CubinRef> loadedCubins;
 

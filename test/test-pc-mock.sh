@@ -124,7 +124,8 @@ run_workload() {
   echo "activity_parser PID: $BPF_PID"
 
   # --- Wait for workload to finish ---
-  wait "$TEST_PID" 2>/dev/null || true
+  # A failed phase leaves TEST_RC nonzero for the checks below.
+  wait "$TEST_PID" 2>/dev/null || TEST_RC=$?
   TEST_PID=""
   sleep 2
 
@@ -151,6 +152,7 @@ run_workload() {
   echo
 }
 
+TEST_RC=0
 run_workload pc 15 PARCAGPU_PC_SAMPLING_RATE=10000 PARCAGPU_METADATA_REFRESH_MS=1000
 PC_TEST_LOG="$TEST_LOG"
 PC_BPF_LOG="$BPF_LOG"
@@ -174,6 +176,12 @@ check() {
 check_expr() {
   if eval "$2"; then echo "PASS: $1"; else echo "FAIL: $1" >&2; PASS=false; fi
 }
+
+# The mock's runtime launches carry an unreadable symbolName, as CUPTI's can;
+# with PARCAGPU_DEBUG, reading it would crash the process.
+check_expr "test_cupti_prof exited cleanly" "[ \"$TEST_RC\" -eq 0 ]"
+check "runtime launches named after their driver launch" \
+  "Runtime API callback: cbid=211, .*func=_Z11mock_kernelv" "$TEST_LOG"
 
 # PC sampling + cubin + source correlation (no GPU).
 check "PC sampling initialized" "PC sampling initialized" "$PC_TEST_LOG"

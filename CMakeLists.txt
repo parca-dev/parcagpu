@@ -270,6 +270,28 @@ if(BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
+    add_executable(test_correlation_filter_expiry
+        test/test_correlation_filter_expiry.cpp
+        src/correlation_filter.cpp
+    )
+    target_include_directories(test_correlation_filter_expiry PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    set_target_properties(test_correlation_filter_expiry PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    add_executable(test_graph_map_expiry
+        test/test_graph_map_expiry.cpp
+        src/correlation_filter.cpp
+    )
+    target_include_directories(test_graph_map_expiry PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    set_target_properties(test_graph_map_expiry PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     add_executable(test_callback_name
         test/test_callback_name.cpp
         ${PROTON_SOURCES}
@@ -279,6 +301,24 @@ if(BUILD_TESTS)
     )
     target_link_libraries(test_callback_name dl)
     set_target_properties(test_callback_name PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    # Links log.cpp alone, with the USDT probe object it fires.
+    add_executable(test_log_stderr
+        test/test_log_stderr.cpp
+        src/log.cpp
+        src/version.cpp
+    )
+    add_dependencies(test_log_stderr probes_generated parcagpu_version)
+    target_include_directories(test_log_stderr PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(test_log_stderr
+        ${CMAKE_CURRENT_BINARY_DIR}/probes.o
+        pthread
+    )
+    set_target_properties(test_log_stderr PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
@@ -393,6 +433,12 @@ if(BUILD_TESTS)
         COMMAND ${PARCAGPU_TEST_BIN}/test_profiling_access)
     parcagpu_test(callback-name LABELS unit
         COMMAND ${PARCAGPU_TEST_BIN}/test_callback_name)
+    parcagpu_test(correlation-filter-expiry LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_correlation_filter_expiry)
+    parcagpu_test(graph-map-expiry LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_graph_map_expiry)
+    parcagpu_test(log-stderr LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_log_stderr)
     parcagpu_test(nvtx LABELS unit
         ENV PARCAGPU_TEST_LIB=${PARCAGPU_TEST_LIB}
         COMMAND ${PARCAGPU_TEST_BIN}/test_nvtx)
@@ -414,6 +460,8 @@ if(BUILD_TESTS)
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-loader-lock.sh)
     parcagpu_test(fork-exit LABELS mock TIMEOUT 30
         COMMAND ${PARCAGPU_TEST_BIN}/test_fork_exit ${PARCAGPU_TEST_LIB})
+    parcagpu_test(cubin-reload LABELS mock
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-cubin-reload.sh)
     find_program(GO_EXECUTABLE go)
     if(GO_EXECUTABLE)
         add_test(NAME agent-ctl COMMAND ${GO_EXECUTABLE} test -count=1 ./...
