@@ -166,10 +166,14 @@ check_expr() {
 }
 
 # The mock's runtime launches carry an unreadable symbolName, as CUPTI's can;
-# with PARCAGPU_DEBUG, reading it would crash the process.
+# with PARCAGPU_DEBUG, reading it would crash the process. Only driver launch
+# callbacks are subscribed, so each runtime launch is reported by the driver
+# launch it makes, under the kernel's name.
 check_expr "test_cupti_prof exited cleanly" "[ \"$TEST_RC\" -eq 0 ]"
-check "runtime launches named after their driver launch" \
-  "Runtime API callback: cbid=211, .*func=_Z11mock_kernelv" "$TEST_LOG"
+check "launches reported by the driver launch, named" \
+  "Driver API callback: cbid=307, .*func=_Z11mock_kernelv" "$TEST_LOG"
+check_expr "no runtime launch callbacks" \
+  "! grep -q 'Runtime API callback' \"$TEST_LOG\""
 
 # PC sampling + cubin + source correlation (no GPU).
 check "PC sampling initialized" "PC sampling initialized" "$TEST_LOG"
