@@ -82,6 +82,14 @@ static std::atomic<uint32_t> g_bufferCycle{0};
 // runtime calls)
 thread_local uint32_t runtimeEnterCorrelationId = 0;
 
+// The name of the driver launch made under the runtime call in progress (its
+// correlation ID), for the runtime call to report: CUPTI's symbolName is
+// unreliable in runtime callbacks (callbackName). The driver's kernel name
+// lives as long as the kernel's module, which is still loaded when the runtime
+// call returns.
+thread_local const char *driverLaunchName = nullptr;
+thread_local uint32_t driverLaunchCorrelationId = 0;
+
 // A resource MODULE_LOADED callback can run inside cuModuleLoad. CUPTI's
 // resource record has no filename, so carry that optional hint across the
 // synchronous call. Canonicalize in the application's cwd/mount namespace.
@@ -1276,8 +1284,25 @@ private:
                *buffer, *bufferSize);
   }
 
+  // Runs on CUPTI's worker thread (or a flushing thread), from frames not
+  // built with C++ EH: a throw out of here, such as bad_alloc from the
+  // kernel_stats table, would terminate the process.
   static void completeBuffer(CUcontext ctx, uint32_t streamId, uint8_t *buffer,
                              size_t size, size_t validSize) {
+    try {
+      processBuffer(ctx, streamId, buffer, validSize);
+    } catch (const std::exception &e) {
+      PLOG_WARN(0, kLogComponent, "activity buffer: caught %s; rest skipped",
+                e.what());
+    } catch (...) {
+      PLOG_WARN(0, kLogComponent,
+                "activity buffer: caught an unknown exception; rest skipped");
+    }
+    std::free(buffer);
+  }
+
+  static void processBuffer(CUcontext ctx, uint32_t streamId, uint8_t *buffer,
+                            size_t validSize) {
     CUpti_Activity *record = nullptr;
     int recordCount = 0;
     int filteredCount = 0;
@@ -1397,9 +1422,6 @@ private:
     CuptiProfiler::instance().outstandingEvents = 0;
 
     reportDroppedRecords(ctx, streamId);
-
-    // Free the buffer (Proton's pattern)
-    std::free(buffer);
   }
 
   // CUPTI drops activity records when it has no buffer to put them in.
@@ -1682,13 +1704,18 @@ private:
         if (!PARCAGPU_CUDA_CORRELATION_ENABLED())
           return;
 
-        const char *name = callbackName(domain, cbid, cbdata);
+        const char *name = callbackName(
+            domain, cbid, cbdata,
+            correlationId == driverLaunchCorrelationId ? driverLaunchName
+                                                       : nullptr);
         int signedCbid;
 
         if (domain == CUPTI_CB_DOMAIN_DRIVER_API) {
           // Skip if this driver call is under a runtime call (same correlation
-          // ID)
+          // ID); the runtime call reports it under this name.
           if (correlationId == runtimeEnterCorrelationId) {
+            driverLaunchName = name;
+            driverLaunchCorrelationId = correlationId;
             PLOG_TRACE(kLogComponent,
                        "Skipping driver EXIT correlationId=%u - "
                        "runtime will handle",

@@ -3,6 +3,8 @@
 
 #include "correlation_filter.h"
 
+#include "coarse_clock.h"
+
 namespace parcagpu {
 
 //=============================================================================
@@ -10,47 +12,59 @@ namespace parcagpu {
 //=============================================================================
 
 void CorrelationFilter::insert(uint32_t correlation_id) {
+  constexpr uint64_t kGenerationNs = secondsToNs(kGenerationSecs);
+  const uint64_t now = coarseNowNs();
+  // Declared before the lock, so destroyed after it is released: dropping a
+  // generation frees its nodes and buckets, so the sets don't keep the
+  // capacity of a past burst, and the freeing doesn't hold up other threads.
+  Set droppedPrevious, droppedCurrent;
   std::lock_guard<std::mutex> lock(mutex_);
-  set_.insert(correlation_id);
+  if (generation_start_ns_ == 0) {
+    generation_start_ns_ = now;
+  } else if (now - generation_start_ns_ >= kGenerationNs) {
+    droppedPrevious.swap(previous_);
+    // Every insert is within a generation of its generation's start, so
+    // after two generations with no insert, current_ is old enough to drop.
+    if (now - generation_start_ns_ >= 2 * kGenerationNs)
+      droppedCurrent.swap(current_);
+    else
+      previous_.swap(current_);
+    generation_start_ns_ = now;
+  }
+  current_.insert(correlation_id);
 }
 
 bool CorrelationFilter::check_and_remove(uint32_t correlation_id) {
   std::lock_guard<std::mutex> lock(mutex_);
-  auto it = set_.find(correlation_id);
-  if (it != set_.end()) {
-    set_.erase(it);
+  if (current_.erase(correlation_id))
     return true;
-  }
-  return false;
+  return !previous_.empty() && previous_.erase(correlation_id);
 }
 
 size_t CorrelationFilter::size() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return set_.size();
+  return current_.size() + previous_.size();
 }
 
 //=============================================================================
 // GraphCorrelationEntry implementation
 //=============================================================================
 
-GraphCorrelationEntry::GraphCorrelationEntry(uint32_t cycle)
+GraphCorrelationEntry::GraphCorrelationEntry(uint64_t now_ns)
     : state{GRAPH_STATE_UNINITIALIZED, GRAPH_STATE_UNINITIALIZED},
-      ever_seen_kernel(false), insertion_cycle(cycle) {}
+      ever_seen_kernel(false), insertion_ns(now_ns) {}
 
 //=============================================================================
 // GraphCorrelationMap implementation
 //=============================================================================
 
-GraphCorrelationMap::GraphCorrelationMap() : current_cycle_(0) {}
-
 void GraphCorrelationMap::insert(uint32_t correlation_id) {
   std::lock_guard<std::mutex> lock(mutex_);
-  map_.emplace(correlation_id, GraphCorrelationEntry(current_cycle_));
+  map_.emplace(correlation_id, GraphCorrelationEntry(coarseNowNs()));
 }
 
 void GraphCorrelationMap::cycle_start(uint32_t cycle) {
   std::lock_guard<std::mutex> lock(mutex_);
-  current_cycle_ = cycle;
   uint32_t slot = cycle % 2;
   for (auto &pair : map_) {
     pair.second.state[slot] = GRAPH_STATE_CYCLE_CLEARED;
@@ -71,6 +85,7 @@ bool GraphCorrelationMap::check_and_mark_seen(uint32_t correlation_id,
 }
 
 void GraphCorrelationMap::cycle_end() {
+  const uint64_t now = coarseNowNs();
   std::lock_guard<std::mutex> lock(mutex_);
   for (auto it = map_.begin(); it != map_.end();) {
     bool should_remove = false;
@@ -79,7 +94,7 @@ void GraphCorrelationMap::cycle_end() {
       if (it->second.ever_seen_kernel) {
         // Graph completed normally
         should_remove = true;
-      } else if ((current_cycle_ - it->second.insertion_cycle) > 100) {
+      } else if (now - it->second.insertion_ns > kNeverSeenTimeoutNs) {
         // Fallback: never saw kernels and entry is very old
         should_remove = true;
       }
