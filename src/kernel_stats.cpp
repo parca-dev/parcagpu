@@ -139,10 +139,12 @@ void logStateChange() {
               agentCtlConfig().active ? ", agent turned kernel_stats on" : "");
   } else {
     PLOG_INFO(kLogComponent, "stopped recording every kernel: %s",
-              !activity   ? "kernel activity off"
-              : !feature  ? "agent turned kernel_stats off"
+              // Activity follows the feature and the consumer
+              // (kernel_activity.h): name those first.
+              !feature    ? "agent turned kernel_stats off"
               : !consumer ? "kernel_stats consumer detached"
-                          : "cuda_correlation consumer detached");
+              : !buffers  ? "cuda_correlation consumer detached"
+                          : "kernel activity off (PC sampling)");
   }
 }
 

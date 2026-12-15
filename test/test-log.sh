@@ -128,8 +128,8 @@ check_expr "build record is the first record" \
 check_expr "build record not on error" "[ $(count "^E .*: version=" "$BT_LOG") -eq 0 ]"
 check_expr "startup record carries the version" \
   "[ $(count "^L2 .* cupti: parcagpu ${BUILD_VERSION//+/\\+} active: " "$BT_LOG") -eq 1 ]"
-check_expr "startup record says kernel activity is on" \
-  "[ $(count "^L2 .* active: .*, kernel activity on, " "$BT_LOG") -eq 1 ]"
+check_expr "startup record says kernel timings come from CUDA events" \
+  "[ $(count "^L2 .* active: .*, kernel timings from CUDA events " "$BT_LOG") -eq 1 ]"
 check_expr "warnings replayed once on error" \
   "[ $(count "^E code=0 env_config: " "$BT_LOG") -eq 2 ]"
 check_expr "info not on error" "[ $(count "^E .* active: " "$BT_LOG") -eq 0 ]"
@@ -194,6 +194,10 @@ check_expr "start of recording every kernel logged once" \
   "[ $(count "^L2 .* kernel_stats: recording every kernel: kernel_stats consumer attached" "$BT_LOG") -eq 1 ]"
 check_expr "stop of recording every kernel logged once" \
   "[ $(count "^L2 .* kernel_stats: stopped recording every kernel: .* detached" "$BT_LOG") -eq 1 ]"
+check_expr "kernel activity on for the kernel_stats consumer, once" \
+  "[ $(count "^L2 .* kernel_activity: kernel activity on: kernel_stats wanted" "$BT_LOG") -eq 1 ]"
+check_expr "kernel activity off again when it detached, once" \
+  "[ $(count "^L2 .* kernel_activity: kernel activity off: kernel_stats not wanted" "$BT_LOG") -eq 1 ]"
 check_expr "start before stop" \
   "grep -m1 -E 'every kernel' '$BT_LOG' | grep -q 'recording every kernel: '"
 
