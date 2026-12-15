@@ -35,9 +35,10 @@ directory. You don't need to set an environment variable.
 
 parcagpu looks for CUPTI in this order:
 
-1. `libcupti.so` in the directory named by `TRITON_CUPTI_LIB_PATH`. Set it to
-   use your own CUPTI instead of the bundled one. If it can't be loaded,
-   parcagpu logs a warning and continues.
+1. `libcupti.so` in the directory named by `TRITON_CUPTI_LIB_PATH`, or if
+   there is none, a versioned name as in step 3. Set it to use your own CUPTI
+   instead of the bundled one. If it can't be loaded, parcagpu logs a warning
+   and continues.
 2. A bundled CUPTI:
    - `libcupti.so.13` when the driver supports CUDA 13 (driver 580 or newer)
      and every GPU is Turing or newer (compute capability 7.5). GPUs released
@@ -48,7 +49,14 @@ parcagpu looks for CUPTI in this order:
 3. A `libcupti.so` the process has already loaded, then `libcupti.so` on
    `LD_LIBRARY_PATH` and the system library paths. Only builds without the
    bundled files get this far. The bundled CUPTI goes first because an older
-   `libcupti.so` on the library path records nothing on newer GPUs.
+   `libcupti.so` on the library path records nothing on newer GPUs. Where no
+   `libcupti.so` exists, as with a distribution's CUPTI runtime package,
+   parcagpu tries the versioned name it would pick in step 2, then
+   `libcupti.so.12` after `.13`. It skips a versioned CUPTI the application
+   has already loaded, for the reason below.
+
+With no CUPTI found, parcagpu logs an error naming the files it tried and
+stays inactive; the process runs as without it.
 
 `PARCAGPU_DEBUG=1` prints the choice. When PC sampling is on, parcagpu also
 loads the `libnvperf_host.so` (about 110 MB of memory) in the same directory

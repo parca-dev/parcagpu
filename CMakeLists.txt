@@ -238,6 +238,37 @@ if(BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
+    # Mock CUPTI under versioned names only, with matching sonames, in a
+    # directory of their own (versioned-cupti test).
+    foreach(major 12 13)
+        add_library(cupti_mock_${major} SHARED
+            test/mock_cupti.c
+        )
+        target_include_directories(cupti_mock_${major} PRIVATE
+            ${CUDA_INCLUDE_DIR}
+        )
+        target_link_options(cupti_mock_${major} PRIVATE
+            -Wl,-soname,libcupti.so.${major}
+        )
+        set_target_properties(cupti_mock_${major} PROPERTIES
+            PREFIX ""
+            OUTPUT_NAME "libcupti"
+            SUFFIX ".so.${major}"
+            NO_SONAME ON
+            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/versioned-cupti"
+        )
+    endforeach()
+
+    # Loads libparcagpucupti.so as the driver does (versioned-cupti test).
+    # Links only the mock driver: CUPTI must come from the test's library path.
+    add_executable(test_versioned_cupti
+        test/test_versioned_cupti.c
+    )
+    target_link_libraries(test_versioned_cupti dl)
+    set_target_properties(test_versioned_cupti PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     # Create libcuda.so.1 symlink for test (Proton expects libcuda.so.1)
     add_custom_command(TARGET cuda_mock POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E create_symlink
@@ -442,6 +473,8 @@ if(BUILD_TESTS)
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-loader-lock.sh)
     parcagpu_test(fork-exit LABELS mock TIMEOUT 30
         COMMAND ${PARCAGPU_TEST_BIN}/test_fork_exit ${PARCAGPU_TEST_LIB})
+    parcagpu_test(versioned-cupti LABELS mock TIMEOUT 60
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-versioned-cupti.sh)
     parcagpu_test(cubin-reload LABELS mock
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-cubin-reload.sh)
     find_program(GO_EXECUTABLE go)
