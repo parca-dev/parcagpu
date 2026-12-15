@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -446,6 +447,23 @@ static CUcontext mock_context_for(uint32_t correlationId) {
   return (CUcontext)(uintptr_t)(1 + correlationId % (uint32_t)g_num_gpus);
 }
 
+// CUPTI's symbolName: the driver's kernel launch callbacks carry the kernel
+// name, but a runtime launch's can be garbage (the first cudaLaunchKernel on a
+// new thread has carried 0x8000000001), so the runtime ones point at a page
+// that faults if parcagpu reads it.
+static const char kMockKernelName[] = "_Z11mock_kernelv";
+static const char *g_unreadable_name;
+
+static void init_unreadable_name(void) {
+  void *p = mmap(NULL, (size_t)sysconf(_SC_PAGESIZE), PROT_NONE,
+                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) {
+    perror("mmap");
+    exit(1);
+  }
+  g_unreadable_name = (const char *)p;
+}
+
 // Driver API kernel launch - calls the callback with cuLaunchKernel in the
 // stack
 NOINLINE CUresult cuLaunchKernel(CUfunction f, unsigned int gridDimX,
@@ -470,11 +488,13 @@ NOINLINE CUresult cuLaunchKernel(CUfunction f, unsigned int gridDimX,
   tls_cbdata.symbolName = g_symbol;
   tls_cbdata.callbackSite = CUPTI_API_ENTER;
   tls_cbdata.correlationId = tls_correlation_id;
+  tls_cbdata.symbolName = kMockKernelName;
   fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API,
                       CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel, &tls_cbdata);
 
   // DRIVER EXIT callback
   tls_cbdata.callbackSite = CUPTI_API_EXIT;
+  tls_cbdata.symbolName = kMockKernelName;
   fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API,
                       CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel, &tls_cbdata);
 
@@ -521,6 +541,7 @@ NOINLINE cudaError_t cudaLaunchKernel(const void *func, dim3 gridDim,
   tls_cbdata.symbolName = g_symbol;
   tls_cbdata.callbackSite = CUPTI_API_ENTER;
   tls_cbdata.correlationId = tls_correlation_id;
+  tls_cbdata.symbolName = g_unreadable_name;
   fire_cupti_callback(CUPTI_CB_DOMAIN_RUNTIME_API,
                       CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernel_v7000,
                       &tls_cbdata);
@@ -531,6 +552,7 @@ NOINLINE cudaError_t cudaLaunchKernel(const void *func, dim3 gridDim,
 
   // RUNTIME EXIT callback
   tls_cbdata.callbackSite = CUPTI_API_EXIT;
+  tls_cbdata.symbolName = g_unreadable_name;
   fire_cupti_callback(CUPTI_CB_DOMAIN_RUNTIME_API,
                       CUPTI_RUNTIME_TRACE_CBID_cudaLaunchKernel_v7000,
                       &tls_cbdata);
@@ -1033,6 +1055,7 @@ void run_test(TestConfig *config, KernelNameList *kernel_names) {
 int main(int argc, char **argv) {
   const char *lib_path;
   TestConfig config = parse_args(argc, argv, &lib_path);
+  init_unreadable_name();
 
   // Fork multiple processes if requested
   pid_t *child_pids = NULL;

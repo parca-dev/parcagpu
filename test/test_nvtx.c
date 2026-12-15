@@ -14,6 +14,7 @@
 
 #define _GNU_SOURCE // dladdr
 #include <dlfcn.h>
+#include <gnu/libc-version.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -335,12 +336,20 @@ int main(void) {
     EXPECT(events() == 0, "case9 cold path");
 
   // -------- Case 10: cuInit points NVTX_INJECTION64_PATH at the library ----
+  // only on glibc 2.41 and later, where setenv is safe against other threads
+  // reading the environment; older versions leave it unset.
   EXPECT(initCuda() == 1, "InitializeInjection returned non-1");
   Dl_info info;
   EXPECT(dladdr((void *)initNvtx, &info) && info.dli_fname, "dladdr");
   const char *inj = getenv("NVTX_INJECTION64_PATH");
-  EXPECT(inj && strcmp(inj, info.dli_fname) == 0,
-         "NVTX_INJECTION64_PATH should point at libparcagpucupti.so");
+  int major = 0, minor = 0;
+  sscanf(gnu_get_libc_version(), "%d.%d", &major, &minor);
+  if (major > 2 || (major == 2 && minor >= 41))
+    EXPECT(inj && strcmp(inj, info.dli_fname) == 0,
+           "NVTX_INJECTION64_PATH should point at libparcagpucupti.so");
+  else
+    EXPECT(inj == NULL, "NVTX_INJECTION64_PATH should stay unset before glibc "
+                        "2.41");
 
   fprintf(stderr, "PASS\n");
   return 0;
