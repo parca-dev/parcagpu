@@ -1291,6 +1291,21 @@ void PCSampling::collectData(CUcontext context) {
                configureData->pcSamplingData.totalNumPcs,
                configureData->pcSamplingData.remainingNumPcs);
     if (res == CUPTI_SUCCESS) {
+      const auto &out = configureData->outputData;
+      // CUPTI gives PC records only for modules it learned while PC
+      // sampling was enabled on their context; it counts samples in any
+      // other kernel as non-user and drops them. A context whose kernels
+      // were all launched before PC sampling was set up then samples but
+      // reports nothing: say so once, instead of failing silently.
+      if (out.totalNumPcs == 0 && out.nonUsrKernelsTotalSamples > 0 &&
+          !contextNonUserWarned.contain(contextId)) {
+        contextNonUserWarned.insert(contextId);
+        PLOG_WARN(0, kLogComponent,
+                  "PC sampling on context %u: CUPTI attributes none of %lu "
+                  "samples; their kernels' modules loaded before PC sampling "
+                  "was set up, so CUPTI counts them as non-user kernels",
+                  contextId, (unsigned long)out.nonUsrKernelsTotalSamples);
+      }
       processPCSamplingData(configureData);
       continue;
     }
@@ -1424,6 +1439,10 @@ void PCSampling::loadModule(const char *cubin, size_t cubinSize,
     cubinCrcToCubinData[cubinCrc].second++;
     PLOG_DEBUG(kLogComponent, "Module 0x%lx loaded (refcount=%zu)", cubinCrc,
                cubinCrcToCubinData[cubinCrc].second);
+    std::lock_guard<std::mutex> lock(contextMutex);
+    for (auto &ref : loadedCubins)
+      if (ref.crc == cubinCrc)
+        ref.copies.push_back(cubin);
   } else {
     // New module — getCubinData after the contain() check so operator[]
     // doesn't auto-insert before we test.
@@ -1438,7 +1457,8 @@ void PCSampling::loadModule(const char *cubin, size_t cubinSize,
     fireCubinLoadedFile(cubinCrc, cubin, cubinSize, path.c_str());
     {
       std::lock_guard<std::mutex> lock(contextMutex);
-      loadedCubins.push_back({cubinCrc, cubin, cubinSize, emittedNs, path});
+      loadedCubins.push_back(
+          {cubinCrc, cubin, cubinSize, emittedNs, path, {cubin}});
     }
   }
 }
@@ -1454,6 +1474,19 @@ void PCSampling::unloadModule(const char *cubin, size_t cubinSize) {
     cubinCrcToCubinData[cubinCrc].second = count - 1;
     PLOG_DEBUG(kLogComponent, "Module 0x%lx unloaded (refcount=%zu)", cubinCrc,
                count - 1);
+    // The unloaded module's copy is freed: point at one still loaded.
+    std::lock_guard<std::mutex> lock(contextMutex);
+    for (auto &ref : loadedCubins) {
+      if (ref.crc != cubinCrc)
+        continue;
+      auto it = std::find(ref.copies.begin(), ref.copies.end(), cubin);
+      if (it != ref.copies.end())
+        ref.copies.erase(it);
+      if (!ref.copies.empty() && ref.data != ref.copies.front()) {
+        ref.data = ref.copies.front();
+        getCubinData(cubinCrc)->cubin = ref.data;
+      }
+    }
   } else {
     cubinCrcToCubinData.erase(cubinCrc);
     PLOG_DEBUG(kLogComponent, "Module 0x%lx unloaded (removed)", cubinCrc);

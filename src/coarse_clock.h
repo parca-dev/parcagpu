@@ -9,6 +9,9 @@
 
 namespace parcagpu {
 
+// Whole seconds to nanoseconds, for constants kept in seconds.
+constexpr uint64_t secondsToNs(uint64_t s) { return s * 1'000'000'000ULL; }
+
 // CLOCK_MONOTONIC_COARSE in nanoseconds: the time of the kernel's last tick,
 // read from the vDSO without reading the hardware counter, so cheaper than
 // CLOCK_MONOTONIC. Resolution is one tick (1 ms at HZ=1000, at most 10 ms).
