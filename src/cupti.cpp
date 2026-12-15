@@ -1725,8 +1725,8 @@ private:
         }
 
         profiler.outstandingEvents++;
-        // Emit USDT probe with signed cbid (negative for driver, positive for
-        // runtime)
+        // Emit the USDT probe with the negated driver cbid; every launch is
+        // reported by its driver callback.
         PARCAGPU_CUDA_CORRELATION(correlationId, signedCbid, name);
 
         // Insert into correlation filter so we can match kernel activities
