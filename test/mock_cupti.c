@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 // Define callback function types if not already defined by CUPTI headers
@@ -135,6 +136,20 @@ CUptiResult cuptiActivityEnable(CUpti_ActivityKind kind) {
   return CUPTI_SUCCESS;
 }
 
+// MOCK_CUBIN_CRC_DELAY_MS=<ms>: cuptiGetCubinCrc takes that long, so the
+// module load callback that calls it is still running while another thread
+// goes on. __mock_cubin_crc_running counts the calls in progress, and
+// __mock_flushes_during_crc the activity flushes made meanwhile.
+int __mock_cubin_crc_running;
+int __mock_flushes_during_crc;
+
+// PC sampling enabled on how many contexts (cuptiPCSamplingEnable minus
+// cuptiPCSamplingDisable), forced activity flushes so far, and the first
+// of the two when the first forced flush came (-1 before it).
+int __mock_pc_enabled_count;
+int __mock_forced_flushes;
+int __mock_pc_enabled_at_flush = -1;
+
 CUptiResult cuptiActivityFlushAll(uint32_t flag) {
   fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushAll(flag=%u)\n", flag);
   // CUPTI waits for its worker thread to do the flush. In a fork() child of
@@ -145,6 +160,18 @@ CUptiResult cuptiActivityFlushAll(uint32_t flag) {
                     "waiting forever, as CUPTI does\n");
     for (;;)
       pause();
+  }
+  if (flag & CUPTI_ACTIVITY_FLAG_FLUSH_FORCED) {
+    if (__atomic_fetch_add(&__mock_forced_flushes, 1, __ATOMIC_ACQ_REL) == 0)
+      __atomic_store_n(
+          &__mock_pc_enabled_at_flush,
+          __atomic_load_n(&__mock_pc_enabled_count, __ATOMIC_ACQUIRE),
+          __ATOMIC_RELEASE);
+  }
+  if (__atomic_load_n(&__mock_cubin_crc_running, __ATOMIC_ACQUIRE)) {
+    fprintf(stderr, "[MOCK_CUPTI] cuptiActivityFlushAll while a callback is "
+                    "in cuptiGetCubinCrc\n");
+    __atomic_fetch_add(&__mock_flushes_during_crc, 1, __ATOMIC_RELEASE);
   }
   // Don't actually call any callbacks during flush to avoid issues during
   // cleanup
@@ -397,7 +424,27 @@ void __mock_pc_report(void) {
           __sass_lookups, __sass_unloaded_cubin);
 }
 
+// MOCK_PC_ENABLE_ATEXIT=1: the first cuptiPCSamplingEnable registers an
+// exit handler, as the real one does when it loads libnvperf_host
+// (NVPW_CUDA_LoadDriver). __mock_nvperf_exit_ran is set when it runs, and
+// __mock_nvperf_exit_flushes holds the forced activity flushes made before.
+int __mock_nvperf_exit_ran;
+int __mock_nvperf_exit_flushes = -1;
+
+static void __mock_nvperf_exit(void) {
+  __atomic_store_n(&__mock_nvperf_exit_flushes,
+                   __atomic_load_n(&__mock_forced_flushes, __ATOMIC_ACQUIRE),
+                   __ATOMIC_RELEASE);
+  __atomic_store_n(&__mock_nvperf_exit_ran, 1, __ATOMIC_RELEASE);
+  fprintf(stderr, "[MOCK_CUPTI] libnvperf_host exit handler\n");
+}
+
 CUptiResult cuptiPCSamplingEnable(CUpti_PCSamplingEnableParams *params) {
+  static int registered;
+  if (getenv("MOCK_PC_ENABLE_ATEXIT") &&
+      !__atomic_exchange_n(&registered, 1, __ATOMIC_ACQ_REL))
+    atexit(__mock_nvperf_exit);
+  __atomic_fetch_add(&__mock_pc_enabled_count, 1, __ATOMIC_ACQ_REL);
   __pc_state_enabled(params->ctx, 1);
   if (__in_context_created)
     __atomic_fetch_add(&__pc_enables_in_context_created, 1, __ATOMIC_RELAXED);
@@ -406,6 +453,7 @@ CUptiResult cuptiPCSamplingEnable(CUpti_PCSamplingEnableParams *params) {
 }
 
 CUptiResult cuptiPCSamplingDisable(CUpti_PCSamplingDisableParams *params) {
+  __atomic_fetch_sub(&__mock_pc_enabled_count, 1, __ATOMIC_ACQ_REL);
   __pc_period[__mock_ctx_index(params->ctx)] = 0;
   __pc_state_enabled(params->ctx, 0);
   __pc_state_hwbuf(params->ctx, 0);
@@ -632,6 +680,14 @@ CUptiResult cuptiPCSamplingGetData(CUpti_PCSamplingGetDataParams *params) {
 }
 
 CUptiResult cuptiGetCubinCrc(CUpti_GetCubinCrcParams *params) {
+  const char *delay = getenv("MOCK_CUBIN_CRC_DELAY_MS");
+  if (delay) {
+    long ms = atol(delay);
+    struct timespec ts = {ms / 1000, (ms % 1000) * 1000000L};
+    __atomic_fetch_add(&__mock_cubin_crc_running, 1, __ATOMIC_ACQ_REL);
+    nanosleep(&ts, NULL);
+    __atomic_fetch_sub(&__mock_cubin_crc_running, 1, __ATOMIC_ACQ_REL);
+  }
   params->cubinCrc = __compute_crc(params->cubin, params->cubinSize);
   return CUPTI_SUCCESS;
 }

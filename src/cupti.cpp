@@ -36,6 +36,7 @@
 #include "parcagpu_ctl.h"
 #include "pc_gate.h"
 #include "pc_sampling.h"
+#include "thread_exit_wait.h"
 #include "token_bucket.h"
 #include "version.h"
 
@@ -212,6 +213,17 @@ static PCRateController g_pcController;
 static std::atomic<int> g_streamCaptures{0};
 static std::atomic<int> g_pcTransitions{0};
 
+// Callbacks (CUPTI and driver) running in parcagpu code, in all threads and
+// in this one, and whether exit cleanup has begun. cleanup() runs from atexit
+// while other threads may still be inside a callback, applying an agent change
+// or held at the gate; static destructors free the state they use right after
+// it.
+static std::atomic<int> g_callbacksInFlight{0};
+thread_local int t_callbacksInFlight = 0;
+static std::atomic<bool> g_shuttingDown{false};
+// How long cleanup() waits for those callbacks to return.
+static constexpr uint64_t kCleanupWaitNs = 5'000'000'000ULL;
+
 // How long a BeginCapture waits for a state change (a window opening's
 // synchronize waits for the GPU); then it goes ahead.
 static constexpr uint64_t kCaptureWaitNs = 1'000'000'000ULL;
@@ -224,6 +236,15 @@ public:
   PCTransition &operator=(const PCTransition &) = delete;
   static bool captureFree() { return g_streamCaptures.load() == 0; }
 };
+
+// A kernel that waits for other processes: NCCL's collectives and
+// point-to-point kernels. While its context samples, CUPTI's serialized mode
+// makes the launch wait until the kernel finishes, which may be never if the
+// peer waits for this thread first (on a CPU barrier, say).
+static bool waitsForPeers(const CUpti_CallbackData *cbdata) {
+  const char *name = cbdata->symbolName;
+  return name && strstr(name, "nccl") != nullptr;
+}
 
 static bool isBeginCapture(CUpti_CallbackId cbid) {
   switch (cbid) {
@@ -276,6 +297,31 @@ static uint64_t nowNs() {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 }
+
+// Waits, at most kCleanupWaitNs, until no other thread is inside a callback.
+static void waitForCallbacks() {
+  const uint64_t start = nowNs();
+  int others;
+  while ((others = g_callbacksInFlight.load(std::memory_order_acquire) -
+                   t_callbacksInFlight) > 0) {
+    if (nowNs() - start >= kCleanupWaitNs) {
+      PLOG_WARN(0, kLogComponent,
+                "cleanup: %d callbacks still running after %llu ms", others,
+                (unsigned long long)(kCleanupWaitNs / 1'000'000ULL));
+      return;
+    }
+    struct timespec ts = {0, 1'000'000};
+    nanosleep(&ts, nullptr);
+  }
+}
+
+// If the process exits while another thread sets PC sampling up for the
+// first time, the libnvperf_host exit handlers that setup registered so far
+// run before exitCleanup and tear it down under that thread. The thread that
+// initialized CUDA, usually the one that exits, waits for it on its way out
+// (waitOnThreadExit), so the setup finishes and registers exitCleanup after
+// them.
+static bool pcSetupBusy() { return g_pcTransitions.load() > 0; }
 
 // Callback work that only needs to happen now and then: re-emitting metadata
 // (stall reasons, cubins, GPU config, devices) to a consumer that attached,
@@ -836,6 +882,25 @@ static void loadCupti() {
 // named libnvperf_host.so.12 and .13. If there is none, CUPTI still searches
 // LD_LIBRARY_PATH and the system library paths. It adds about 110 MB of RSS,
 // so only when PC sampling is on.
+// The exit handler: CuptiProfiler::cleanup().
+static void exitCleanup();
+
+// Whether exitCleanup was registered again after the first PC sampling
+// setup. That setup makes CUPTI call NVPW_CUDA_LoadDriver, which registers
+// exit handlers that tear libnvperf_host down. Exit handlers run in reverse
+// order of registration, so those would run before cleanup(), registered at
+// initialization, while application threads still launch kernels into
+// libnvperf_host through CUPTI. Registered again after it, cleanup() runs
+// first; it runs once.
+static std::atomic<bool> g_cleanupAfterNvperf{false};
+
+static void cleanupAfterPCSetup(parcagpu::PCSampling &pcSampling,
+                                CUcontext context) {
+  if (!g_cleanupAfterNvperf.load(std::memory_order_relaxed) &&
+      pcSampling.setUp(context) && !g_cleanupAfterNvperf.exchange(true))
+    atexit(exitCleanup);
+}
+
 static void loadNvperf() {
   using Cupti = proton::cupti::ExternLibCupti;
   char dir[PATH_MAX];
@@ -906,6 +971,8 @@ public:
     parcagpu::agentCtlSetEnvFeatures(PARCAGPU_FEATURE_KERNEL_STATS);
     if (pcSamplingEnabled) {
       loadNvperf();
+      // Here, not inside a CUDA callback, where no thread may be created.
+      parcagpu::PCSampling::startIdleWaiter();
       PLOG_DEBUG(kLogComponent, "PC sampling enabled (serialized mode)");
     } else {
       PLOG_DEBUG(kLogComponent,
@@ -1024,6 +1091,41 @@ public:
 
     parcagpu::agentCtlShutdown();
 
+    // Open no more PC sampling windows, as during a stream capture, let the
+    // open ones close, then disable PC sampling. While a window is open,
+    // CUPTI serializes launches on its context in libnvperf_host, holding
+    // the driver lock; with callbacks no longer draining or closing it, the
+    // flush below could wait for that lock forever. A window closes at its
+    // owner's next launch EXIT, or when a waiting call finds it overdue: its
+    // launches can take hundreds of ms (the first in a process), longer than
+    // a gate close from here waits, so wait for that, for a bounded time.
+    // The owner may be this thread, which launches nothing more: close a
+    // window here once it is overdue, as a waiting call would.
+    if (pcSamplingEnabled) {
+      g_streamCaptures.fetch_add(1);
+      InternalScope internal;
+      const uint64_t start = nowNs();
+      while (!pcSampling.samplingContextsNow().empty() ||
+             g_pcTransitions.load() > 0 || !pcSampling.shutdown()) {
+        const uint64_t overdueNs =
+            pcWindowNs(agentCtlConfig()) + parcagpu::gate::kWindowSlackNs;
+        for (CUcontext ctx : pcSampling.samplingContextsNow())
+          if (pcSampling.windowDue(ctx, overdueNs))
+            closeOverdueWindow(ctx);
+        if (nowNs() - start >= kCleanupWaitNs) {
+          PLOG_WARN(0, kLogComponent,
+                    "cleanup: PC sampling not disabled after %llu ms",
+                    (unsigned long long)(kCleanupWaitNs / 1'000'000ULL));
+          break;
+        }
+        struct timespec ts = {0, 1'000'000};
+        nanosleep(&ts, nullptr);
+      }
+    }
+
+    // From here on, callbacks only keep the gate balanced and return.
+    g_shuttingDown.store(true, std::memory_order_release);
+
     // PC sampling data is drained in finalize() during CONTEXT_DESTROY_STARTING
     // when the CUDA context is still valid. By the time cleanup() runs, the
     // context may already be dead, so we don't drain here.
@@ -1059,6 +1161,11 @@ public:
             CUPTI_CBID_RESOURCE_CONTEXT_CREATED);
       }
     }
+    // Wait for callbacks that were already running to return before
+    // flushing (CUPTI's worker may need the driver lock one of them holds)
+    // and before static destructors free what they use.
+    waitForCallbacks();
+
     // Flush this thread's pending NVTX batch; other live threads drain
     // via the pthread_key destructor on their own exit.
     parcagpu::nvtx::flushCurrentThread();
@@ -1456,6 +1563,16 @@ private:
 
   static void callbackHandler(void *userdata, CUpti_CallbackDomain domain,
                               CUpti_CallbackId cbid, const void *cbdata_void) {
+    struct InFlight {
+      InFlight() {
+        t_callbacksInFlight++;
+        g_callbacksInFlight.fetch_add(1, std::memory_order_acq_rel);
+      }
+      ~InFlight() {
+        g_callbacksInFlight.fetch_sub(1, std::memory_order_acq_rel);
+        t_callbacksInFlight--;
+      }
+    } inFlight;
     // libcupti invokes us from contexts whose callers weren't built with
     // C++ EH support, so any uncaught throw aborts the process. Treat the
     // whole body as untrusted and swallow exceptions at the boundary.
@@ -1481,8 +1598,10 @@ private:
       }
     }
     // A driver call parcagpu made itself, from this handler or the release
-    // thread: nothing more to do, and the caller may hold our locks.
-    if (InternalScope::active())
+    // thread: nothing more to do, and the caller may hold our locks. Or exit
+    // cleanup has begun.
+    if (InternalScope::active() ||
+        g_shuttingDown.load(std::memory_order_acquire))
       return;
     InternalScope internal;
     try {
@@ -1616,7 +1735,18 @@ private:
             // Sample if the agent's configuration grants this context's
             // device, or with no agent configuration if the environment asks.
             const AgentConfig cfg = agentCtlConfig();
-            if (isKernelLaunchCb &&
+            // Such a kernel launches outside windows: close an open one
+            // first, and don't open one on it.
+            const bool peerKernel = isKernelLaunchCb && waitsForPeers(cbdata);
+            if (peerKernel && profiler.pcSampling.isSampling(cbdata->context)) {
+              PLOG_DEBUG(kLogComponent,
+                         "PC sampling: closing the window on ctx=%p before "
+                         "%s",
+                         cbdata->context, cbdata->symbolName);
+              if (profiler.pcSampling.stop(cbdata->context) && !cfg.active)
+                controllerMaybeUpdate();
+            }
+            if (isKernelLaunchCb && !peerKernel &&
                 (cfg.active || profiler.pcSampling.envSampling) &&
                 g_streamCaptures.load(std::memory_order_relaxed) == 0) {
               auto &st = g_pcSamplingState;
@@ -1637,6 +1767,7 @@ private:
                                             cfg.active ? cfg.factor : 0,
                                             cfg.active ? cfg.hwBufferMB : 0,
                                             agentCtlGeneration(), cfg.active);
+                cleanupAfterPCSetup(profiler.pcSampling, cbdata->context);
                 // Under the agent, its window and gap set the duty cycle (per
                 // context, in start()); else the dice roll, steered by the
                 // rate controller.
@@ -1812,6 +1943,16 @@ private:
   }
 };
 
+static void exitCleanup() {
+  try {
+    CuptiProfiler::instance().cleanup();
+  } catch (const std::exception &e) {
+    PLOG_ERROR(0, kLogComponent, "cleanup caught: %s", e.what());
+  } catch (...) {
+    PLOG_ERROR(0, kLogComponent, "cleanup caught an unknown exception");
+  }
+}
+
 } // namespace parcagpu
 
 // CUPTI initialization function required for CUDA_INJECTION64_PATH.
@@ -1825,15 +1966,8 @@ extern "C" int InitializeInjection(void) {
       parcagpu::log::startPoller(); // replay the failure to a late agent
       return 0; // Return 0 on failure, but don't break injection
     }
-    atexit([]() {
-      try {
-        parcagpu::CuptiProfiler::instance().cleanup();
-      } catch (const std::exception &e) {
-        PLOG_ERROR(0, kLogComponent, "cleanup caught: %s", e.what());
-      } catch (...) {
-        PLOG_ERROR(0, kLogComponent, "cleanup caught an unknown exception");
-      }
-    });
+    atexit(parcagpu::exitCleanup);
+    parcagpu::waitOnThreadExit(parcagpu::pcSetupBusy, parcagpu::kCleanupWaitNs);
     return 1;
   } catch (const std::exception &e) {
     PLOG_ERROR(0, kLogComponent,
