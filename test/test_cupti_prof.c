@@ -439,8 +439,8 @@ static __thread bool tls_should_generate_activities;
 // the kernel activity's deviceId.
 static int g_num_gpus = 1;
 
-// Symbol name of every kernel launch (--symbol), as CUPTI reports it in
-// launch callbacks.
+// Symbol name of every driver kernel launch (--symbol), as CUPTI reports it in
+// launch callbacks; the mock kernel's name when unset.
 static const char *g_symbol = NULL;
 
 static CUcontext mock_context_for(uint32_t correlationId) {
@@ -485,16 +485,15 @@ NOINLINE CUresult cuLaunchKernel(CUfunction f, unsigned int gridDimX,
   (void)extra;
 
   // DRIVER ENTER callback
-  tls_cbdata.symbolName = g_symbol;
   tls_cbdata.callbackSite = CUPTI_API_ENTER;
   tls_cbdata.correlationId = tls_correlation_id;
-  tls_cbdata.symbolName = kMockKernelName;
+  tls_cbdata.symbolName = g_symbol ? g_symbol : kMockKernelName;
   fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API,
                       CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel, &tls_cbdata);
 
   // DRIVER EXIT callback
   tls_cbdata.callbackSite = CUPTI_API_EXIT;
-  tls_cbdata.symbolName = kMockKernelName;
+  tls_cbdata.symbolName = g_symbol ? g_symbol : kMockKernelName;
   fire_cupti_callback(CUPTI_CB_DOMAIN_DRIVER_API,
                       CUPTI_DRIVER_TRACE_CBID_cuLaunchKernel, &tls_cbdata);
 
@@ -538,7 +537,6 @@ NOINLINE cudaError_t cudaLaunchKernel(const void *func, dim3 gridDim,
   (void)stream;
 
   // RUNTIME ENTER callback
-  tls_cbdata.symbolName = g_symbol;
   tls_cbdata.callbackSite = CUPTI_API_ENTER;
   tls_cbdata.correlationId = tls_correlation_id;
   tls_cbdata.symbolName = g_unreadable_name;
