@@ -71,6 +71,13 @@ include_directories(
 # Generate USDT probe header and object from probes.d
 find_program(DTRACE dtrace REQUIRED)
 
+# Pass USDT probe arguments in registers or as constants, never as memory
+# operands (sys/sdt.h defaults to "nor"). Where an argument lands otherwise
+# depends on register allocation, so unrelated code changes move it; on
+# arm64 GCC then emits bare stack slots such as 8@[sp], which bpftrace reads
+# wrongly.
+add_compile_definitions(STAP_SDT_ARG_CONSTRAINT=nr)
+
 add_custom_command(
     OUTPUT ${GENERATED_DIR}/probes.h
     COMMAND ${DTRACE} -h -s ${CMAKE_CURRENT_SOURCE_DIR}/src/probes.d

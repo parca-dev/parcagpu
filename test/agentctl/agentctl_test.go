@@ -471,13 +471,71 @@ func TestArmOnFirstGrant(t *testing.T) {
 	}
 }
 
+// word reads word i of the mock state.
+func (p *proc) word(i int) uint32 {
+	b, err := os.ReadFile(p.mockState)
+	if err != nil || len(b) < 4*(i+1) {
+		p.t.Fatalf("mock state: %v (%d bytes)", err, len(b))
+	}
+	return binary.LittleEndian.Uint32(b[4*i:])
+}
+
+// detaches reports how many times the process called cuptiFinalize and
+// cuptiSubscribe, and how many cuptiFinalize calls came before its first
+// cuptiPCSamplingEnable (-1: no enable yet).
+func (p *proc) detaches() (finalizes, subscribes uint32, beforeEnable int) {
+	w := 2*65 + 3 + 65 + 65 + 1
+	return p.word(w), p.word(w + 1), int(p.word(w+2)) - 1
+}
+
+// A module loaded before the first grant: CUPTI attributes PC samples only in
+// modules it learned while PC sampling was on, so parcagpu detaches CUPTI
+// before the first enable and subscribes again afterwards, once.
+func TestReattachOnFirstGrant(t *testing.T) {
+	p := start(t, nil, "--num-gpus=2", "--threads=2", "--launch-rate=2000")
+	p.devices(2)
+	if f, _, _ := p.detaches(); f != 0 {
+		t.Fatalf("%d cuptiFinalize calls before any grant", f)
+	}
+	p.grant(config{Devices: 1, WindowMs: 5}, 2)
+	p.eventually("subscribed again", func() error {
+		if f, s, before := p.detaches(); f != 1 || s != 2 || before != 1 {
+			return fmt.Errorf("finalizes %d subscribes %d finalizes before the first enable %d", f, s, before)
+		}
+		if !p.driverDomain() {
+			return fmt.Errorf("driver API domain not enabled again")
+		}
+		return nil
+	})
+	p.eventually("sampling", func() error {
+		if _, starts := p.sampling(0); starts == 0 {
+			return fmt.Errorf("not sampling")
+		}
+		return nil
+	})
+	// No module loaded since: later grants don't detach again.
+	for _, mask := range []uint32{0, 2, 0, 3} {
+		p.grant(config{Devices: mask, WindowMs: 5}, 2)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if f, _, _ := p.detaches(); f != 1 {
+		t.Errorf("%d cuptiFinalize calls, want 1", f)
+	}
+}
+
 // Under the agent the window and the gap set the duty cycle, not the dice.
 func TestDutyCycle(t *testing.T) {
 	// No env sampling: the dice would open ~nothing.
 	p := start(t, nil, "--num-gpus=1", "--threads=4", "--launch-rate=4000")
 	p.devices(1)
 	p.grant(config{Devices: 1, WindowMs: 10, GapMs: 90}, 1)
-	time.Sleep(500 * time.Millisecond) // set up
+	// Set up: the first grant also detaches CUPTI and attaches it again.
+	p.eventually("sampling", func() error {
+		if _, starts := p.sampling(0); starts == 0 {
+			return fmt.Errorf("not sampling")
+		}
+		return nil
+	})
 	if n := p.startsIn(2*time.Second, 1)[0]; n < 10 || n > 22 {
 		t.Errorf("window 10ms + gap 90ms: %d windows in 2s, want ~20", n)
 	}

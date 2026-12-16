@@ -908,6 +908,7 @@ void PCSampling::prepare(CUcontext context, uint32_t factor,
       return;
     PLOG_DEBUG(kLogComponent, "PC sampling: setting up ctx=%p (factor %u)",
                context, factor);
+    reattachIfModulesUnknown(context);
     initialize(context, factor, hwBufferMB);
     return;
   }
@@ -951,14 +952,84 @@ void PCSampling::prepare(CUcontext context, uint32_t factor,
              rearm ? "re-arming" : "re-configuring", context, factor);
   finalize(context);
   contextNeedsReset.erase(contextId);
+  reattachIfModulesUnknown(context);
   initialize(context, factor, hwBufferMB);
 }
 
-bool PCSampling::applyAgentConfig(const std::function<void()> &commit) {
+void PCSampling::reattachIfModulesUnknown(CUcontext context) {
+  // By the environment, a context is set up at its first launch and stays
+  // set up: no module launches before CUPTI can track it.
+  if (envSampling || !reattachCupti ||
+      !modulesUnknown.load(std::memory_order_acquire))
+    return;
   {
-    std::lock_guard<std::mutex> lock(pcSamplingMutex);
-    commit();
+    // Detaching drops PC sampling everywhere: not while it's on somewhere.
+    std::lock_guard<std::mutex> lock(contextMutex);
+    if (!initializedContextIds.empty())
+      return;
   }
+  if (!reattachCupti())
+    return;
+  // The caller sets `context` up next. Other contexts with modules launch
+  // them before they are set up, so CUPTI won't know those.
+  std::lock_guard<std::mutex> lock(contextMutex);
+  bool others = false;
+  for (CUcontext c : moduleContexts)
+    others = others || c != context;
+  modulesUnknown.store(others, std::memory_order_release);
+  PLOG_INFO(kLogComponent,
+            "PC sampling: CUPTI attached again before setting up ctx=%p, so "
+            "that it attributes samples in the modules loaded before",
+            context);
+}
+
+void PCSampling::noteModuleLoaded(CUcontext context) {
+  uint32_t contextId = 0;
+  const bool enabled = cachedContextId(context, &contextId) &&
+                       contextInitialized.contain(contextId);
+  {
+    std::lock_guard<std::mutex> lock(contextMutex);
+    moduleContexts.insert(context);
+  }
+  if (!enabled)
+    modulesUnknown.store(true, std::memory_order_release);
+}
+
+void PCSampling::forgetModules(CUcontext context) {
+  std::lock_guard<std::mutex> lock(contextMutex);
+  moduleContexts.erase(context);
+}
+
+void PCSampling::keepCubinCopies() {
+  std::lock_guard<std::mutex> lock(contextMutex);
+  size_t bytes = 0;
+  for (auto &ref : loadedCubins) {
+    auto [it, added] = cubinCopies.try_emplace(ref.crc);
+    if (added) {
+      it->second.assign(ref.data, ref.size);
+      bytes += ref.size;
+    }
+    ref.data = it->second.data();
+    cubinCrcToCubinData.withWrite(
+        ref.crc, [&](auto &entry) { entry.first.cubin = it->second.data(); });
+  }
+  PLOG_DEBUG(kLogComponent,
+             "PC sampling: kept copies of %zu cubins (%zu bytes)",
+             loadedCubins.size(), bytes);
+}
+
+bool PCSampling::kernelActivityHeld() {
+  std::lock_guard<std::mutex> lock(contextMutex);
+  return kernelActivityHolds > 0;
+}
+
+void PCSampling::commitAgentConfig(const std::function<void()> &commit) {
+  std::lock_guard<std::mutex> lock(pcSamplingMutex);
+  commit();
+}
+
+bool PCSampling::applyAgentConfig(const std::function<void()> &commit) {
+  commitAgentConfig(commit);
   // Contexts set up for PC sampling (sampling or not) that the agent no
   // longer allows.
   std::vector<CUcontext> enabled;
@@ -1499,6 +1570,7 @@ void PCSampling::unloadModule(const char *cubin, size_t cubinSize) {
                                           return r.crc == cubinCrc;
                                         }),
                          loadedCubins.end());
+      cubinCopies.erase(cubinCrc);
     }
   }
 }
