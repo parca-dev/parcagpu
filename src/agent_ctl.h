@@ -28,12 +28,16 @@ bool agentCtlReady();
 // until it's done. Called from agentCtlPoll, on the release thread.
 using AgentApplyFn = bool (*)(const std::function<void()> &commit);
 
+// Called on the release thread every tick, outside any CUDA call: for work
+// that must not run inside one (such as loading a library).
+using AgentTickFn = void (*)();
+
 // Sets the apply function and starts the release thread: every 100 ms it picks
 // up and applies the agent's configuration, so a change (above all, giving up
-// a GPU) takes effect even while the application makes no CUDA calls. Only
-// this thread applies changes: applying one may wait for the GPU (disabling
-// PC sampling), which an application thread must not do.
-void agentCtlStart(AgentApplyFn apply);
+// a GPU) takes effect even while the application makes no CUDA calls, then
+// calls tick. Only this thread applies changes: applying one may wait for the
+// GPU (disabling PC sampling), which an application thread must not do.
+void agentCtlStart(AgentApplyFn apply, AgentTickFn tick);
 
 // Stops the release thread. Call before tearing down.
 void agentCtlShutdown();

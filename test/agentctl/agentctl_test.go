@@ -273,6 +273,17 @@ func (p *proc) enabled(slot int) bool {
 	return binary.LittleEndian.Uint32(b[i:]) != 0
 }
 
+// driverDomain reports whether the driver API callback domain is enabled as a
+// whole: every driver call then passes through the PC sampling gate.
+func (p *proc) driverDomain() bool {
+	b, err := os.ReadFile(p.mockState)
+	i := (2*65 + 3 + 65 + 65) * 4
+	if err != nil || len(b) < i+4 {
+		p.t.Fatalf("mock state: %v (%d bytes)", err, len(b))
+	}
+	return binary.LittleEndian.Uint32(b[i:]) != 0
+}
+
 // getContextIDs reports how many times the process called cuptiGetContextId.
 func (p *proc) getContextIDs() uint32 {
 	b, err := os.ReadFile(p.mockState)
@@ -427,6 +438,36 @@ func TestEnableOnGrant(t *testing.T) {
 			}
 			return nil
 		})
+	}
+}
+
+// Under the agent, a process pays for PC sampling (libnvperf_host, the gate on
+// every driver call) only once the agent first grants it a device.
+func TestArmOnFirstGrant(t *testing.T) {
+	p := start(t, nil, "--num-gpus=2", "--threads=2", "--launch-rate=2000")
+	p.devices(2)
+	p.grant(config{Devices: 0}, 2)
+	time.Sleep(500 * time.Millisecond)
+	if p.driverDomain() {
+		t.Fatal("driver API domain enabled with no device granted")
+	}
+	p.grant(config{Devices: 2, WindowMs: 5}, 2)
+	p.eventually("driver API domain enabled", func() error {
+		if !p.driverDomain() {
+			return fmt.Errorf("not enabled")
+		}
+		return nil
+	})
+	p.eventually("slot 1 enabled", func() error {
+		if !p.enabled(1) || p.enabled(0) {
+			return fmt.Errorf("enabled %v %v", p.enabled(0), p.enabled(1))
+		}
+		return nil
+	})
+	// Armed for good: revoking keeps the gate on.
+	p.grant(config{Devices: 0}, 2)
+	if !p.driverDomain() {
+		t.Error("driver API domain disabled after a revoke")
 	}
 }
 
