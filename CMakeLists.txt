@@ -125,6 +125,7 @@ add_library(parcagpucupti SHARED
     src/correlation_filter.cpp
     src/device_info.cpp
     src/env_config.cpp
+    src/kernel_activity.cpp
     src/kernel_stats.cpp
     src/log.cpp
     src/nvtx_collector.cpp
@@ -370,6 +371,21 @@ if(BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
+    # Kernel activity switch unit test, always under ThreadSanitizer.
+    add_executable(test_kernel_activity
+        test/test_kernel_activity.cpp
+        src/kernel_activity.cpp
+    )
+    target_include_directories(test_kernel_activity PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_compile_options(test_kernel_activity PRIVATE -fsanitize=thread -O1 -g)
+    target_link_options(test_kernel_activity PRIVATE -fsanitize=thread)
+    target_link_libraries(test_kernel_activity pthread)
+    set_target_properties(test_kernel_activity PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     # ---- CTest registration ------------------------------------------------
     #
     # Labels select what runs where:
@@ -431,6 +447,8 @@ if(BUILD_TESTS)
     # entropy.
     parcagpu_test(gate LABELS unit
         COMMAND setarch -R ${PARCAGPU_TEST_BIN}/test_gate)
+    parcagpu_test(kernel-activity LABELS unit
+        COMMAND setarch -R ${PARCAGPU_TEST_BIN}/test_kernel_activity)
 
     # mock
     parcagpu_test(cupti-prof LABELS mock
@@ -467,6 +485,8 @@ if(BUILD_TESTS)
     parcagpu_test(pc-mock LABELS root
         REQUIRES ${PARCAGPU_BPF_PARSER}
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-pc-mock.sh)
+    parcagpu_test(flush-count LABELS root
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-flush-count.sh)
     parcagpu_test(nvtx-real LABELS root
         REQUIRES ${PARCAGPU_BPF_PARSER}
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-nvtx-real.sh)

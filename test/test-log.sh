@@ -129,7 +129,7 @@ check_expr "build record not on error" "[ $(count "^E .*: version=" "$BT_LOG") -
 check_expr "startup record carries the version" \
   "[ $(count "^L2 .* cupti: parcagpu ${BUILD_VERSION//+/\\+} active: " "$BT_LOG") -eq 1 ]"
 check_expr "startup record says kernel activity is on" \
-  "[ $(count "^L2 .* active: .*, kernel activity on, " "$BT_LOG") -eq 1 ]"
+  "[ $(count "^L2 .* active: .*, kernel activity on \\(in windows\\), " "$BT_LOG") -eq 1 ]"
 check_expr "warnings replayed once on error" \
   "[ $(count "^E code=0 env_config: " "$BT_LOG") -eq 2 ]"
 check_expr "info not on error" "[ $(count "^E .* active: " "$BT_LOG") -eq 0 ]"
