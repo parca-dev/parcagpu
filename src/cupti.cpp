@@ -257,6 +257,15 @@ public:
   static bool captureFree() { return g_streamCaptures.load() == 0; }
 };
 
+// A kernel that waits for other processes: NCCL's collectives and
+// point-to-point kernels. While its context samples, CUPTI's serialized mode
+// makes the launch wait until the kernel finishes, which may be never if the
+// peer waits for this thread first (on a CPU barrier, say).
+static bool waitsForPeers(const CUpti_CallbackData *cbdata) {
+  const char *name = cbdata->symbolName;
+  return name && strstr(name, "nccl") != nullptr;
+}
+
 static bool isBeginCapture(CUpti_CallbackId cbid) {
   switch (cbid) {
   case CUPTI_DRIVER_TRACE_CBID_cuStreamBeginCapture:
@@ -948,6 +957,8 @@ public:
     parcagpu::agentCtlSetEnvHWBuffer(parcagpu::pcHardwareBufferMB(0));
     parcagpu::agentCtlSetEnvFeatures(PARCAGPU_FEATURE_KERNEL_STATS);
     if (pcSamplingEnabled) {
+      // Here, not inside a CUDA callback, where no thread may be created.
+      parcagpu::PCSampling::startIdleWaiter();
       PLOG_DEBUG(kLogComponent, "PC sampling enabled (serialized mode)");
     } else {
       PLOG_DEBUG(kLogComponent,
@@ -1752,7 +1763,18 @@ private:
             // Sample if the agent's configuration grants this context's
             // device, or with no agent configuration if the environment asks.
             const AgentConfig cfg = agentCtlConfig();
-            if (isKernelLaunchCb &&
+            // Such a kernel launches outside windows: close an open one
+            // first, and don't open one on it.
+            const bool peerKernel = isKernelLaunchCb && waitsForPeers(cbdata);
+            if (peerKernel && profiler.pcSampling.isSampling(cbdata->context)) {
+              PLOG_DEBUG(kLogComponent,
+                         "PC sampling: closing the window on ctx=%p before "
+                         "%s",
+                         cbdata->context, cbdata->symbolName);
+              if (profiler.pcSampling.stop(cbdata->context) && !cfg.active)
+                controllerMaybeUpdate();
+            }
+            if (isKernelLaunchCb && !peerKernel &&
                 (cfg.active || profiler.pcSampling.envSampling) &&
                 g_streamCaptures.load(std::memory_order_relaxed) == 0) {
               auto &st = g_pcSamplingState;

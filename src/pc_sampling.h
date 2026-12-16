@@ -126,6 +126,12 @@ public:
   // Thread-safe.
   bool start(CUcontext context, uint64_t gapNs, uint64_t windowNs);
 
+  // Starts the thread start() waits on for a context to go idle. Called once
+  // PC sampling is set up (at initialization or on the agent's first grant),
+  // so that no thread is created inside a CUDA callback. Without it start()
+  // waits for idle on the launching thread, with no bound.
+  static void startIdleWaiter();
+
   // If set, state changes (start, prepare, applyAgentConfig) happen only
   // while it's true, checked with the gate closed: false during a stream
   // capture, which they'd invalidate.

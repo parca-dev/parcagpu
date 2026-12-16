@@ -11,6 +11,13 @@
 #      be stopped exactly once, and several contexts may sample at once.
 #   3. Context 3's sampler owned by another process (MOCK_PC_UNKNOWN_CTX):
 #      GetData returns CUPTI_ERROR_UNKNOWN; we must stop and never restart it.
+#   4. Every kernel is an NCCL kernel (after a 1-GPU control run): it waits for a peer process, so no
+#      window may open on its launch (a launch in a window waits for its
+#      kernel to finish).
+#   5. The context never goes idle (cuCtxSynchronize takes 10 min, like a
+#      GPU running a collective whose peer waits for this process): opening
+#      a window must give up after a bounded wait instead of hanging the
+#      launching thread, so the run ends on time with no window.
 #
 # In every case no context may be set up for PC sampling (cuptiPCSamplingEnable)
 # inside its CONTEXT_CREATED callback, where the driver holds its context lock
@@ -42,8 +49,10 @@ run() {
   local checks=()
   while [ "$1" != "--" ]; do checks+=("$1"); shift; done; shift
   local line
-  line="$("$TEST_BIN" "$LIB" --threads="$threads" --launch-rate=2000 \
-            --duration=3 "$@" 2>&1 | grep 'pc_sampling summary' || true)"
+  # A hung launch never prints the summary.
+  line="$(timeout 30 "$TEST_BIN" "$LIB" --threads="$threads" \
+            --launch-rate=2000 --duration=3 "$@" 2>&1 |
+          grep 'pc_sampling summary' || true)"
   if [ -z "$line" ]; then
     echo "FAIL $name: no pc_sampling summary"; fail=1; return
   fi
@@ -71,5 +80,12 @@ run "8 threads, 8 ctx" 8 starts\>=5 enables_in_context_created=0 bad_starts=0 ba
 MOCK_PC_UNKNOWN_CTX=3 \
 run "ctx 3 unavailable" 8 enables_in_context_created=0 bad_starts=0 bad_stops=0 unknown_ctx_starts\<=1 getdata_unknown\<=8 \
   -- --num-gpus=8
+run "1 thread, 1 ctx " 1 starts\>=5 bad_starts=0 bad_stops=0 \
+  -- --num-gpus=1
+run "nccl kernels    " 1 starts=0 bad_starts=0 bad_stops=0 \
+  -- --num-gpus=1 --symbol=ncclDevKernel_AllReduce_Sum_f32_RING_LL
+MOCK_CTX_SYNC_MS=600000 \
+run "context busy    " 1 starts=0 bad_starts=0 bad_stops=0 \
+  -- --num-gpus=1
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "FAILED"; exit 1; }
