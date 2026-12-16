@@ -2200,6 +2200,18 @@ static void exitCleanup() {
 extern "C" int InitializeInjection(void) {
   PLOG_DEBUG(kLogComponent, "InitializeInjection called");
   try {
+    // CUPTI takes one subscriber per process, so while parcagpu holds it,
+    // tools such as torch.profiler record no GPU activity. PARCAGPU_DISABLE
+    // leaves CUPTI untouched (not even loaded) for them.
+    if (const char *v = getenv("PARCAGPU_DISABLE");
+        v && *v && strcmp(v, "0") != 0) {
+      PLOG_INFO(kLogComponent,
+                "parcagpu %s inactive: disabled by PARCAGPU_DISABLE; CUPTI is "
+                "left to other tools",
+                parcagpu::buildVersion());
+      parcagpu::log::startPoller(); // tell a late agent why there is no data
+      return 1;
+    }
     auto &profiler = parcagpu::CuptiProfiler::instance();
     if (!profiler.initialize()) {
       parcagpu::log::startPoller(); // replay the failure to a late agent

@@ -17,6 +17,7 @@ static constexpr const char *kComponent = "env_config";
 // Known PARCAGPU_* environment variables.
 static const char *knownVars[] = {
     "PARCAGPU_DEBUG",
+    "PARCAGPU_DISABLE",
     "PARCAGPU_LOG_LEVEL",
     "PARCAGPU_RATE_LIMIT",
     "PARCAGPU_GRAPH_RATE_LIMIT",
