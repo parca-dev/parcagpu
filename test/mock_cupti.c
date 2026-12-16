@@ -769,6 +769,34 @@ void __mock_cupti_fire_resource_callbacks(int num_contexts) {
     __mock_reload_module(&resData, &modData);
 }
 
+// MOCK_MODULE_LOAD_AT_MS: a module loaded mid-run. As in CUPTI, its
+// MODULE_LOADED reaches only a subscriber that exists then and has resource
+// callbacks enabled; a later subscriber never hears of it.
+void __mock_cupti_load_module_late(void) {
+  const int delivered =
+      __cupti_subscribed && __cupti_runtime_api_callback &&
+      __mock_cupti_is_callback_enabled(CUPTI_CB_DOMAIN_RESOURCE,
+                                       CUPTI_CBID_RESOURCE_MODULE_LOADED);
+  fprintf(stderr, "[MOCK_CUPTI] late module load: %s\n",
+          delivered ? "delivered" : "no subscriber for it");
+  if (!delivered)
+    return;
+  __load_cubin();
+  static const char fake[] = {0x7f, 'E', 'L', 'F', 0, 0, 0, 0,
+                              1,    0,   0,   0,   0, 0, 0, 0};
+  CUpti_ModuleResourceData modData;
+  memset(&modData, 0, sizeof(modData));
+  modData.pCubin = __cubin_data ? __cubin_data : fake;
+  modData.cubinSize = __cubin_data ? __cubin_size : sizeof(fake);
+  CUpti_ResourceData resData;
+  memset(&resData, 0, sizeof(resData));
+  resData.context = (CUcontext)(uintptr_t)0x1;
+  resData.resourceDescriptor = &modData;
+  __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
+                               CUPTI_CB_DOMAIN_RESOURCE,
+                               CUPTI_CBID_RESOURCE_MODULE_LOADED, &resData);
+}
+
 CUptiResult cuptiActivityDisable(CUpti_ActivityKind kind) {
   (void)kind;
   return CUPTI_SUCCESS;

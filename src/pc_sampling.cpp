@@ -503,7 +503,21 @@ bool PCSampling::envRequested() {
   return getenv("PARCAGPU_PC_SAMPLING_RATE") != nullptr;
 }
 
+bool PCSampling::envDisabled() {
+  const char *v = getenv("PARCAGPU_PC_SAMPLING");
+  return v && strcmp(v, "0") == 0;
+}
+
 bool PCSampling::isSupported(bool agentControl) {
+  // PARCAGPU_PC_SAMPLING=0: no PC sampling, whatever the agent or the rest
+  // of the environment asks. The process then never loads libnvperf_host,
+  // and under the attach cycle it keeps no CUPTI subscription at all while
+  // detached (CuptiProfiler::subscribeResources), which costs about 1% of a
+  // launch-bound process's throughput.
+  if (envDisabled()) {
+    PLOG_DEBUG(kLogComponent, "PC sampling disabled (PARCAGPU_PC_SAMPLING=0)");
+    return false;
+  }
   // PC sampling is off by default. Setting PARCAGPU_PC_SAMPLING_RATE to a
   // non-negative number opts in; the user does not need to also set
   // PARCAGPU_SAMPLING_FACTOR (it has a default). Under agent control,

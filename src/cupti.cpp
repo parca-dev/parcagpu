@@ -1080,7 +1080,15 @@ public:
       PLOG_DEBUG(kLogComponent, "activityDisable failed: %d", r);
     }
 
-    if (subscriber && !detached) {
+    // Detached, only the resource-only subscription of the detached period
+    // can exist (subscribeResources).
+    if (subscriber && detached) {
+      proton::setResourceCallbacks(subscriber, /*enable=*/false);
+      proton::cupti::enableCallback<false>(
+          0, subscriber, CUPTI_CB_DOMAIN_DRIVER_API,
+          CUPTI_DRIVER_TRACE_CBID_cuModuleLoad);
+    }
+    if (subscriber) {
       if (auto r = proton::cupti::unsubscribe<false>(subscriber);
           r != CUPTI_SUCCESS) {
         PLOG_DEBUG(kLogComponent, "unsubscribe failed: %d", r);
@@ -1221,6 +1229,8 @@ private:
       if (p.attachCycle.attachDue(now) ||
           p.attachRequested.load(std::memory_order_acquire))
         p.resubscribe();
+      else if (!p.subscriber && p.pcSamplingEnabled)
+        p.subscribeResources();
       return;
     }
     if (p.mayCycle() && p.attachCycle.detachDue(now))
@@ -1251,6 +1261,7 @@ private:
     // The subscription's callbacks go with it.
     blockingCallbacksOn.store(false, std::memory_order_release);
     detachedAtNs = nowNs();
+    resourceSubscribeFailed = false;
     attachCycle.onDetached(detachedAtNs, cycleLaunches());
     cuptiDetached.store(true, std::memory_order_release);
     r = proton::cupti::finalize<false>();
@@ -1260,12 +1271,53 @@ private:
     PLOG_DEBUG(kLogComponent, "CUPTI detached");
   }
 
-  // On the release thread, once no callback from before the detach is still
-  // running: subscribing earlier crashes CUPTI when that callback returns.
-  // Subscribes again and restores what the detach dropped.
+  // Subscribing while a callback from before the detach is still running
+  // crashes CUPTI when that callback returns.
+  bool settled() const {
+    return g_callbacksInFlight.load(std::memory_order_acquire) == 0 &&
+           nowNs() - detachedAtNs >= kReattachSettleNs;
+  }
+
+  // On the release thread, once settled after a detach, with PC sampling
+  // possible: subscribes to the resource callbacks alone for the detached
+  // period. CUPTI reports a module loaded while no subscriber exists to no
+  // later subscriber, so without this PC sampling would never see the cubins
+  // of modules loaded while detached. Resource callbacks fire only when a
+  // context or module comes or goes, and this subscription doesn't bring
+  // back what launch callbacks and kernel activity cost every launch.
+  bool resourceSubscribeFailed = false;
+  void subscribeResources() {
+    if (resourceSubscribeFailed || !settled())
+      return;
+    auto r =
+        proton::cupti::subscribe<false>(&subscriber, callbackHandler, nullptr);
+    if (r != CUPTI_SUCCESS) {
+      subscriber = nullptr;
+      PLOG_WARN(r, kLogComponent,
+                "cuptiSubscribe for module loads while detached failed: %s "
+                "(%d)",
+                cuptiResultName(r), r);
+      // Don't retry every tick; the next attach subscribes in full.
+      resourceSubscribeFailed = true;
+      return;
+    }
+    try {
+      proton::setResourceCallbacks(subscriber, /*enable=*/true);
+      proton::cupti::enableCallback<true>(1, subscriber,
+                                          CUPTI_CB_DOMAIN_DRIVER_API,
+                                          CUPTI_DRIVER_TRACE_CBID_cuModuleLoad);
+    } catch (const std::exception &e) {
+      PLOG_WARN(0, kLogComponent, "enabling resource callbacks: %s", e.what());
+    }
+    PLOG_DEBUG(kLogComponent, "CUPTI subscribed to resource callbacks");
+  }
+
+  // On the release thread: subscribes again, or extends the resource-only
+  // subscription of the detached period, and restores what the detach
+  // dropped.
   void resubscribe() {
-    if (g_callbacksInFlight.load(std::memory_order_acquire) != 0 ||
-        nowNs() - detachedAtNs < kReattachSettleNs)
+    const bool haveSubscriber = subscriber != nullptr;
+    if (!haveSubscriber && !settled())
       return;
     // Driver calls in flight at the detach never get their EXIT callback.
     if (pcSamplingEnabled)
@@ -1277,8 +1329,9 @@ private:
     const auto unseen = attachCycle.onAttached(nowNs(), cycleLaunches());
     parcagpu::launch_counts::addUnseen(unseen.eager + unseen.graph);
     attachRequested.store(false, std::memory_order_release);
-    auto r =
-        proton::cupti::subscribe<false>(&subscriber, callbackHandler, nullptr);
+    auto r = haveSubscriber ? CUPTI_SUCCESS
+                            : proton::cupti::subscribe<false>(
+                                  &subscriber, callbackHandler, nullptr);
     if (r != CUPTI_SUCCESS) {
       subscriber = nullptr;
       g_attachCycling.store(false, std::memory_order_release);

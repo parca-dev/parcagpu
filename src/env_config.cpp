@@ -21,6 +21,7 @@ static const char *knownVars[] = {
     "PARCAGPU_RATE_LIMIT",
     "PARCAGPU_GRAPH_RATE_LIMIT",
     "PARCAGPU_SAMPLING_FACTOR",
+    "PARCAGPU_PC_SAMPLING",
     "PARCAGPU_PC_SAMPLING_RATE",
     "PARCAGPU_PC_HW_BUFFER_MB",
     "PARCAGPU_GATE_STATS",
@@ -106,6 +107,12 @@ void validateEnvVars() {
                 "range [0, 5-31], using default",
                 val);
     }
+  }
+
+  val = std::getenv("PARCAGPU_PC_SAMPLING");
+  if (val && std::strcmp(val, "0") != 0 && std::strcmp(val, "1") != 0) {
+    PLOG_WARN(0, kComponent,
+              "PARCAGPU_PC_SAMPLING=%s invalid (must be 0 or 1), ignored", val);
   }
 
   val = std::getenv("PARCAGPU_PC_SAMPLING_RATE");
