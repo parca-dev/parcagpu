@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <time.h>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "agent_ctl.h"
+#include "launch_counts.h"
 #include "log.h"
 #include "parcagpu_ctl.h"
 
@@ -72,6 +74,10 @@ std::mutex g_mutex;
 Interval g_interval;       // guarded by g_mutex
 uint64_t g_lastEmitNs = 0; // guarded by g_mutex
 uint32_t g_seq = 0;        // guarded by g_mutex
+// Launch counts at the last firing that had recorded launches, and the scale
+// it used; guarded by g_mutex.
+launch_counts::Launches g_lastLaunches;
+double g_lastScale = 1.0;
 
 uint64_t nowNs() {
   struct timespec ts;
@@ -79,18 +85,35 @@ uint64_t nowNs() {
   return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
 }
 
-void fire(Interval &iv, uint32_t seq) {
+// How much to scale counts by: launches since the last firing over those
+// of them parcagpu saw in launch callbacks, 1 while CUPTI stayed attached.
+// Records arrive up to a flush period after their launch, so this is an
+// estimate for one firing; over several it evens out. Under g_mutex.
+double scaleLocked() {
+  const auto l = launch_counts::snapshot();
+  const uint64_t all = l.all() - g_lastLaunches.all();
+  const uint64_t recorded = l.recorded() - g_lastLaunches.recorded();
+  if (recorded == 0)
+    return g_lastScale; // records of launches counted before
+  g_lastLaunches = l;
+  g_lastScale = all > recorded ? double(all) / double(recorded) : 1.0;
+  return g_lastScale;
+}
+
+void fire(Interval &iv, uint32_t seq, double scale) {
   Header header{};
   header.startNs = iv.startNs;
   header.endNs = iv.endNs;
   header.seq = seq;
-  header.flags = kFlagStableNames;
+  header.flags = kFlagStableNames | (scale != 1.0 ? kFlagSampled : 0);
 
   std::vector<Entry> entries;
   entries.reserve(iv.slots.size());
   for (const auto &[key, slot] : iv.slots) {
-    entries.push_back(Entry{key.deviceId, key.streamId, slot.executions,
-                            slot.totalNs, key.name});
+    entries.push_back(
+        Entry{key.deviceId, key.streamId,
+              (uint64_t)std::llround(double(slot.executions) * scale),
+              (uint64_t)std::llround(double(slot.totalNs) * scale), key.name});
   }
   std::vector<const Entry *> ptrs;
   ptrs.reserve(entries.size());
@@ -102,8 +125,8 @@ void fire(Interval &iv, uint32_t seq) {
         uint32_t(std::min<size_t>(kMaxEntriesPerFiring, ptrs.size() - off));
     fireKernelStats(&header, ptrs.data() + off, n);
   }
-  PLOG_DEBUG(kLogComponent, "kernel_stats: seq=%u entries=%zu", seq,
-             entries.size());
+  PLOG_DEBUG(kLogComponent, "kernel_stats: seq=%u entries=%zu scale=%.2f", seq,
+             entries.size(), scale);
 }
 
 } // namespace
@@ -163,6 +186,7 @@ void record(const CUpti_ActivityKernel5 *k) {
 void maybeEmit(bool force) {
   Interval iv;
   uint32_t seq;
+  double scale;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     const uint64_t now = nowNs();
@@ -172,11 +196,12 @@ void maybeEmit(bool force) {
       return;
     g_lastEmitNs = now;
     seq = g_seq++;
+    scale = scaleLocked();
     std::swap(iv, g_interval);
   }
   // Fire outside the lock. A consumer that detached since record() simply
   // misses this firing.
-  fire(iv, seq);
+  fire(iv, seq, scale);
 }
 
 } // namespace parcagpu::kernel_stats

@@ -102,6 +102,8 @@ public:
 
   // True when PARCAGPU_PC_SAMPLING_RATE asks for PC sampling.
   static bool envRequested();
+  // PARCAGPU_PC_SAMPLING=0: never PC sample.
+  static bool envDisabled();
 
   // Check if PC sampling is supported (CUPTI >= 12.8.1). Off unless asked
   // for by PARCAGPU_PC_SAMPLING_RATE or possible through agent control.

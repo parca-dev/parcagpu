@@ -112,4 +112,15 @@ size_t GraphCorrelationMap::size() const {
   return map_.size();
 }
 
+void CorrelationFilter::clear() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  current_.clear();
+  previous_.clear();
+}
+
+void GraphCorrelationMap::clear() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  map_.clear();
+}
+
 } // namespace parcagpu

@@ -21,11 +21,14 @@ static const char *knownVars[] = {
     "PARCAGPU_RATE_LIMIT",
     "PARCAGPU_GRAPH_RATE_LIMIT",
     "PARCAGPU_SAMPLING_FACTOR",
+    "PARCAGPU_PC_SAMPLING",
     "PARCAGPU_PC_SAMPLING_RATE",
     "PARCAGPU_PC_HW_BUFFER_MB",
     "PARCAGPU_GATE_STATS",
     "PARCAGPU_METADATA_REFRESH_MS",
     "PARCAGPU_BLOCKING_THRESHOLD_US",
+    "PARCAGPU_ATTACH_MS",
+    "PARCAGPU_DETACH_MS",
 };
 static constexpr size_t numKnownVars = sizeof(knownVars) / sizeof(knownVars[0]);
 
@@ -106,6 +109,12 @@ void validateEnvVars() {
     }
   }
 
+  val = std::getenv("PARCAGPU_PC_SAMPLING");
+  if (val && std::strcmp(val, "0") != 0 && std::strcmp(val, "1") != 0) {
+    PLOG_WARN(0, kComponent,
+              "PARCAGPU_PC_SAMPLING=%s invalid (must be 0 or 1), ignored", val);
+  }
+
   val = std::getenv("PARCAGPU_PC_SAMPLING_RATE");
   if (val) {
     double r = std::atof(val);
@@ -134,6 +143,20 @@ void validateEnvVars() {
                 "(must be 0-%u), ignoring",
                 val, kMaxPCHardwareBufferMB);
     }
+  }
+
+  val = std::getenv("PARCAGPU_ATTACH_MS");
+  if (val && std::atol(val) <= 0) {
+    PLOG_WARN(0, kComponent,
+              "PARCAGPU_ATTACH_MS=%s invalid (must be > 0), using default",
+              val);
+  }
+
+  val = std::getenv("PARCAGPU_DETACH_MS");
+  if (val && std::atol(val) < 0) {
+    PLOG_WARN(0, kComponent,
+              "PARCAGPU_DETACH_MS=%s invalid (must be >= 0), using default",
+              val);
   }
 
   val = std::getenv("PARCAGPU_BLOCKING_THRESHOLD_US");

@@ -41,6 +41,8 @@ CUptiResult cuptiGetResultString(CUptiResult result, const char **str) {
   return CUPTI_SUCCESS;
 }
 
+static int __cupti_subscribed = 0;
+
 CUptiResult cuptiSubscribe(CUpti_SubscriberHandle *subscriber,
                            CUpti_CallbackFunc callback, void *userdata) {
   fprintf(stderr, "[MOCK_CUPTI] cuptiSubscribe()\n");
@@ -48,6 +50,10 @@ CUptiResult cuptiSubscribe(CUpti_SubscriberHandle *subscriber,
   const char *fail = getenv("MOCK_CUPTI_SUBSCRIBE_RESULT");
   if (fail && atoi(fail) != 0)
     return (CUptiResult)atoi(fail);
+  // CUPTI takes one subscriber per process.
+  if (__cupti_subscribed)
+    return CUPTI_ERROR_MULTIPLE_SUBSCRIBERS_NOT_SUPPORTED;
+  __cupti_subscribed = 1;
   __cupti_runtime_api_callback = callback;
   __cupti_runtime_api_userdata = userdata;
   *subscriber = (CUpti_SubscriberHandle)0x1234;
@@ -223,9 +229,18 @@ CUptiResult cuptiGetContextId(CUcontext context, uint32_t *contextId) {
   return CUPTI_SUCCESS;
 }
 
+// Detaches CUPTI: the callbacks enabled so far are gone, as in real CUPTI.
+CUptiResult cuptiFinalize(void) {
+  fprintf(stderr, "[MOCK_CUPTI] cuptiFinalize()\n");
+  __enabled_cb_count = 0;
+  memset(__enabled_domains, 0, sizeof(__enabled_domains));
+  return CUPTI_SUCCESS;
+}
+
 CUptiResult cuptiUnsubscribe(CUpti_SubscriberHandle subscriber) {
   (void)subscriber; // Mark as intentionally unused
   fprintf(stderr, "[MOCK_CUPTI] cuptiUnsubscribe()\n");
+  __cupti_subscribed = 0;
   return CUPTI_SUCCESS;
 }
 
@@ -752,6 +767,34 @@ void __mock_cupti_fire_resource_callbacks(int num_contexts) {
                                  CUPTI_DRIVER_TRACE_CBID_cuModuleLoad, &loadCb);
   if (getenv("MOCK_CUBIN_RELOAD"))
     __mock_reload_module(&resData, &modData);
+}
+
+// MOCK_MODULE_LOAD_AT_MS: a module loaded mid-run. As in CUPTI, its
+// MODULE_LOADED reaches only a subscriber that exists then and has resource
+// callbacks enabled; a later subscriber never hears of it.
+void __mock_cupti_load_module_late(void) {
+  const int delivered =
+      __cupti_subscribed && __cupti_runtime_api_callback &&
+      __mock_cupti_is_callback_enabled(CUPTI_CB_DOMAIN_RESOURCE,
+                                       CUPTI_CBID_RESOURCE_MODULE_LOADED);
+  fprintf(stderr, "[MOCK_CUPTI] late module load: %s\n",
+          delivered ? "delivered" : "no subscriber for it");
+  if (!delivered)
+    return;
+  __load_cubin();
+  static const char fake[] = {0x7f, 'E', 'L', 'F', 0, 0, 0, 0,
+                              1,    0,   0,   0,   0, 0, 0, 0};
+  CUpti_ModuleResourceData modData;
+  memset(&modData, 0, sizeof(modData));
+  modData.pCubin = __cubin_data ? __cubin_data : fake;
+  modData.cubinSize = __cubin_data ? __cubin_size : sizeof(fake);
+  CUpti_ResourceData resData;
+  memset(&resData, 0, sizeof(resData));
+  resData.context = (CUcontext)(uintptr_t)0x1;
+  resData.resourceDescriptor = &modData;
+  __cupti_runtime_api_callback(__cupti_runtime_api_userdata,
+                               CUPTI_CB_DOMAIN_RESOURCE,
+                               CUPTI_CBID_RESOURCE_MODULE_LOADED, &resData);
 }
 
 CUptiResult cuptiActivityDisable(CUpti_ActivityKind kind) {

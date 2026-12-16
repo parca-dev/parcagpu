@@ -1041,6 +1041,17 @@ void run_test(TestConfig *config, KernelNameList *kernel_names) {
 // Main
 //=============================================================================
 
+// MOCK_MODULE_LOAD_AT_MS=N: load a module N ms into the run (mock_cupti.c).
+static void *late_module_thread(void *arg) {
+  const long ms = (long)(intptr_t)arg;
+  usleep((useconds_t)(ms * 1000));
+  void (*load)(void) =
+      (void (*)(void))dlsym(RTLD_DEFAULT, "__mock_cupti_load_module_late");
+  if (load)
+    load();
+  return NULL;
+}
+
 int main(int argc, char **argv) {
   const char *lib_path;
   TestConfig config = parse_args(argc, argv, &lib_path);
@@ -1158,6 +1169,13 @@ int main(int argc, char **argv) {
 
   if (fireResourceCbs) {
     fireResourceCbs(config.num_gpus);
+  }
+  const char *lateModule = getenv("MOCK_MODULE_LOAD_AT_MS");
+  if (lateModule) {
+    pthread_t lateThread;
+    if (pthread_create(&lateThread, NULL, late_module_thread,
+                       (void *)(intptr_t)atol(lateModule)) == 0)
+      pthread_detach(lateThread);
   }
 
   // Load kernel names if specified
