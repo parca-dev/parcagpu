@@ -688,8 +688,11 @@ func (p *proc) refreshesIn(d time.Duration) int {
 
 // The agent's metadata refresh period replaces the environment's while it
 // sets one, from the next launch: lowering it doesn't wait out the old period.
+// CUPTI stays attached (PARCAGPU_DETACH_MS=0): the refresh runs in launch
+// callbacks, which a detached CUPTI doesn't make.
 func TestMetadataRefresh(t *testing.T) {
-	p := start(t, []string{"PARCAGPU_DEBUG=1", "PARCAGPU_METADATA_REFRESH_MS=60000"},
+	p := start(t, []string{"PARCAGPU_DEBUG=1", "PARCAGPU_METADATA_REFRESH_MS=60000",
+		"PARCAGPU_DETACH_MS=0"},
 		"--num-gpus=1", "--launch-rate=2000")
 	p.devices(1)
 	slow := func(what string) {

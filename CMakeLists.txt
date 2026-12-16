@@ -493,6 +493,20 @@ if(BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
+    # Attach cycle unit test: detach and attach timing and the launches
+    # estimated while detached, on a fake clock.
+    add_executable(test_attach_cycle
+        test/test_attach_cycle.cpp
+        src/kernel_activity.cpp
+    )
+    target_include_directories(test_attach_cycle PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(test_attach_cycle pthread)
+    set_target_properties(test_attach_cycle PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     # ---- CTest registration ------------------------------------------------
     #
     # Labels select what runs where:
@@ -558,6 +572,8 @@ if(BUILD_TESTS)
         COMMAND setarch -R ${PARCAGPU_TEST_BIN}/test_kernel_activity)
     parcagpu_test(graph-launches LABELS unit
         COMMAND ${PARCAGPU_TEST_BIN}/test_graph_launches)
+    parcagpu_test(attach-cycle LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_attach_cycle)
 
     # mock
     parcagpu_test(cupti-prof LABELS mock
@@ -581,6 +597,8 @@ if(BUILD_TESTS)
     parcagpu_test(exit-pc-sampling-busy LABELS mock TIMEOUT 30
         COMMAND ${PARCAGPU_TEST_BIN}/test_exit_pc_sampling ${PARCAGPU_TEST_LIB}
             --busy)
+    parcagpu_test(attach-cycle-mock LABELS mock TIMEOUT 60
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-attach-cycle.sh)
     parcagpu_test(versioned-cupti LABELS mock TIMEOUT 60
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-versioned-cupti.sh)
     find_program(GO_EXECUTABLE go)
