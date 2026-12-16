@@ -29,6 +29,7 @@
 #include "correlation_filter.h"
 #include "device_info.h"
 #include "env_config.h"
+#include "graph_launches.h"
 #include "kernel_activity.h"
 #include "kernel_stats.h"
 #include "log.h"
@@ -77,6 +78,32 @@ static const char *cuptiResultName(CUptiResult r) {
 // Global correlation tracking instances
 static CorrelationFilter g_correlationFilter;
 static GraphCorrelationMap g_graphCorrelationMap;
+static GraphLaunches g_graphLaunches;
+
+// The graph exec a graph launch callback launches, or 0 for any other call.
+// The driver and runtime launch APIs both take it first.
+static uint64_t launchedGraphExec(CUpti_CallbackDomain domain,
+                                  CUpti_CallbackId cbid,
+                                  const CUpti_CallbackData *cbdata) {
+  if (!cbdata->functionParams)
+    return 0;
+  const bool graphLaunch =
+      domain == CUPTI_CB_DOMAIN_DRIVER_API
+          ? (cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch ||
+             cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz)
+          : domain == CUPTI_CB_DOMAIN_RUNTIME_API &&
+                (cbid == CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_v10000 ||
+                 cbid == CUPTI_RUNTIME_TRACE_CBID_cudaGraphLaunch_ptsz_v10000);
+  if (!graphLaunch)
+    return 0;
+  if (domain == CUPTI_CB_DOMAIN_DRIVER_API)
+    return reinterpret_cast<uint64_t>(
+        static_cast<const cuGraphLaunch_params *>(cbdata->functionParams)
+            ->hGraph);
+  return reinterpret_cast<uint64_t>(
+      static_cast<const cudaGraphLaunch_v10000_params *>(cbdata->functionParams)
+          ->graphExec);
+}
 static std::atomic<uint32_t> g_bufferCycle{0};
 
 // The correlation ID of this thread's latest kernel or graph launch, set at
@@ -109,6 +136,9 @@ uint32_t currentLaunchCorrelationId() { return launchCorrelationId; }
 // flight (the runtime call's, for a driver launch under one), so its EXIT
 // can tell whether CUPTI records the launch.
 thread_local uint64_t launchEnterEpoch = 0;
+// The correlation ID of this thread's last graph launch that was recorded
+// only because forceRecord kept kernel activity on for it: never sampled.
+thread_local uint32_t forcedGraphCorrelationId = 0;
 
 // Kernel activity windows (kernel_activity.h): on for the window, off for the
 // gap. PARCAGPU_KERNEL_ACTIVITY_GAP_MS=0, or the agent's
@@ -1539,6 +1569,7 @@ private:
     CUpti_Activity *record = nullptr;
     int recordCount = 0;
     int filteredCount = 0;
+    int staleCount = 0;
 
     // Batch probe: collect pointers to activity records and pass them to
     // BPF/USDT every ACTIVITY_BATCH_SIZE records. Stack-allocated array
@@ -1572,6 +1603,13 @@ private:
       case CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL:
       case CUPTI_ACTIVITY_KIND_KERNEL: {
         auto *k = reinterpret_cast<CUpti_ActivityKernel5 *>(record);
+
+        // Records of a graph launch that ran while a later launch of the
+        // same graph ran with kernel activity off end too late: drop them.
+        if (k->graphId != 0 && g_graphLaunches.isStale(k->correlationId)) {
+          staleCount++;
+          break;
+        }
 
         // Count every execution, sampled or not, before the filter below
         // drops the launches the rate limiter skipped.
@@ -1646,9 +1684,13 @@ private:
     kernel_stats::maybeEmit(/*force=*/false);
 
     PLOG_TRACE(kLogComponent,
-               "Processed %d activity records (%d filtered) from "
+               "Processed %d activity records (%d filtered, %d stale) from "
                "buffer %p",
-               recordCount, filteredCount, buffer);
+               recordCount, filteredCount, staleCount, buffer);
+    if (staleCount > 0)
+      PLOG_DEBUG(kLogComponent,
+                 "dropped %d stale graph kernel records (%zu stale launches)",
+                 staleCount, g_graphLaunches.staleCount());
 
     // Reset to 0 rather than decrement - one API callback can produce N
     // activities so decrementing by recordCount can cause underflow
@@ -1859,11 +1901,24 @@ private:
           // whether it is on.
           if (!isBlocking) {
             auto &activity = kernel_activity::global();
+            const bool capturing =
+                g_streamCaptures.load(std::memory_order_relaxed) > 0;
+            // A graph whose last recorded launch is sampled: record this
+            // launch too, so that the sampled one's records stay correct.
+            if (!capturing && profiler.kernelActivityEnabled) {
+              const uint64_t exec = launchedGraphExec(domain, cbid, cbdata);
+              if (exec && g_graphLaunches.needsRecording(exec))
+                activity.forceRecord(coarseNowNs(), kernelActivityInputs(),
+                                     correlationId);
+            }
             // No change during a stream capture: CUPTI may make driver calls
             // that a capture forbids, and captured launches don't run.
             activity.onCall(
                 coarseNowNs(), isKernelLaunchCb, kernelActivityInputs(),
-                g_streamCaptures.load(std::memory_order_relaxed) > 0);
+                capturing,
+                isKernelLaunchCb &&
+                    (cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch ||
+                     cbid == CUPTI_DRIVER_TRACE_CBID_cuGraphLaunch_ptsz));
             launchEnterEpoch = activity.epoch();
           }
 
@@ -1967,6 +2022,27 @@ private:
           return;
         }
 
+        // Every graph launch, sampled or not: one made with kernel activity
+        // off makes the graph's last recorded launch stale (its records end
+        // late, see graph_launches.h); drop those and count the launch as
+        // not recorded for kernel_stats.
+        if (domain == CUPTI_CB_DOMAIN_DRIVER_API &&
+            profiler.kernelActivityEnabled) {
+          // A launch that forceRecord kept recorded is done. It is never
+          // sampled, so a forced recording never asks for another one: their
+          // rate is bounded by the graph rate limiter's.
+          const bool forced =
+              kernel_activity::global().endRecord(correlationId);
+          if (forced)
+            forcedGraphCorrelationId = correlationId;
+          const uint64_t exec = launchedGraphExec(domain, cbid, cbdata);
+          if (exec && g_graphLaunches.onLaunch(
+                          exec, correlationId,
+                          kernel_activity::global().recorded(launchEnterEpoch),
+                          coarseNowNs()))
+            kernel_activity::global().dropRecordedGraph();
+        }
+
         // Skip correlation/rate-limiter work when no profiler is attached.
         if (!PARCAGPU_CUDA_CORRELATION_ENABLED())
           return;
@@ -1999,6 +2075,8 @@ private:
         // launch's context is PC sampling, whichever thread opened the window:
         // every kernel needs its correlation callback to match PC samples to
         // CPU stacks on the agent side.
+        if (isGraphLaunch && correlationId == forcedGraphCorrelationId)
+          return;
         if (!pcSampling) {
           applyRateLimits();
           TokenBucket &limiter =
@@ -2021,6 +2099,7 @@ private:
         // activity off) has none to match.
         if (recorded && isGraphLaunch) {
           g_graphCorrelationMap.insert(correlationId);
+          g_graphLaunches.markSampled(correlationId);
           PLOG_TRACE(kLogComponent, "Inserted correlationId=%u into graph map",
                      correlationId);
         } else if (recorded) {

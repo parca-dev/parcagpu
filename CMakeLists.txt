@@ -125,6 +125,7 @@ add_library(parcagpucupti SHARED
     src/correlation_filter.cpp
     src/device_info.cpp
     src/env_config.cpp
+    src/graph_launches.cpp
     src/kernel_activity.cpp
     src/kernel_stats.cpp
     src/log.cpp
@@ -424,6 +425,21 @@ if(BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
+    # Graph launch staleness and kernel_stats scale unit test: CUPTI's graph
+    # timing simulated on a fake clock.
+    add_executable(test_graph_launches
+        test/test_graph_launches.cpp
+        src/graph_launches.cpp
+        src/kernel_activity.cpp
+    )
+    target_include_directories(test_graph_launches PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(test_graph_launches pthread)
+    set_target_properties(test_graph_launches PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     # ---- CTest registration ------------------------------------------------
     #
     # Labels select what runs where:
@@ -487,6 +503,8 @@ if(BUILD_TESTS)
         COMMAND setarch -R ${PARCAGPU_TEST_BIN}/test_gate)
     parcagpu_test(kernel-activity LABELS unit
         COMMAND setarch -R ${PARCAGPU_TEST_BIN}/test_kernel_activity)
+    parcagpu_test(graph-launches LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_graph_launches)
 
     # mock
     parcagpu_test(cupti-prof LABELS mock
