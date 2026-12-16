@@ -41,6 +41,12 @@ bool CorrelationFilter::check_and_remove(uint32_t correlation_id) {
   return !previous_.empty() && previous_.erase(correlation_id);
 }
 
+void CorrelationFilter::clear() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  current_.clear();
+  previous_.clear();
+}
+
 size_t CorrelationFilter::size() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return current_.size() + previous_.size();
@@ -105,6 +111,11 @@ void GraphCorrelationMap::cycle_end() {
       ++it;
     }
   }
+}
+
+void GraphCorrelationMap::clear() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  map_.clear();
 }
 
 size_t GraphCorrelationMap::size() const {

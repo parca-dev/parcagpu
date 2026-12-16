@@ -54,6 +54,11 @@ public:
   // Whether the records of the launch with this correlation id are stale.
   bool isStale(uint32_t correlationId) const;
 
+  // Forgets every launch: correlation IDs start again from 1 after CUPTI
+  // detaches and attaches again, and the records of the launches pending
+  // then never arrive.
+  void clear();
+
   size_t staleCount() const;
 
 private:

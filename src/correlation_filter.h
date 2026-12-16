@@ -28,6 +28,9 @@ public:
 
   void insert(uint32_t correlation_id);
   bool check_and_remove(uint32_t correlation_id);
+  // Forgets every entry: correlation IDs start again from 1 after CUPTI
+  // detaches and attaches again.
+  void clear();
   size_t size() const;
 
 private:
@@ -69,6 +72,8 @@ public:
   void cycle_start(uint32_t cycle);
   bool check_and_mark_seen(uint32_t correlation_id, uint32_t cycle);
   void cycle_end();
+  // Forgets every entry (CorrelationFilter::clear).
+  void clear();
   size_t size() const;
 
 private:

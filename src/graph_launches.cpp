@@ -74,6 +74,13 @@ bool GraphLaunches::isStale(uint32_t correlationId) const {
   return stale_.count(correlationId) != 0;
 }
 
+void GraphLaunches::clear() {
+  std::lock_guard<std::mutex> lock(mu_);
+  pending_.clear();
+  stale_.clear();
+  execOf_.clear();
+}
+
 size_t GraphLaunches::staleCount() const {
   std::lock_guard<std::mutex> lock(mu_);
   return stale_.size();

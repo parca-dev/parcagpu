@@ -29,6 +29,8 @@ static const char *knownVars[] = {
     "PARCAGPU_BLOCKING_THRESHOLD_US",
     "PARCAGPU_KERNEL_ACTIVITY_WINDOW_MS",
     "PARCAGPU_KERNEL_ACTIVITY_GAP_MS",
+    "PARCAGPU_ATTACH_MS",
+    "PARCAGPU_DETACH_MS",
 };
 static constexpr size_t numKnownVars = sizeof(knownVars) / sizeof(knownVars[0]);
 
@@ -152,6 +154,20 @@ void validateEnvVars() {
     PLOG_WARN(0, kComponent,
               "PARCAGPU_KERNEL_ACTIVITY_GAP_MS=%s invalid "
               "(must be >= 0), using default",
+              val);
+  }
+
+  val = std::getenv("PARCAGPU_ATTACH_MS");
+  if (val && std::atol(val) <= 0) {
+    PLOG_WARN(0, kComponent,
+              "PARCAGPU_ATTACH_MS=%s invalid (must be > 0), using default",
+              val);
+  }
+
+  val = std::getenv("PARCAGPU_DETACH_MS");
+  if (val && std::atol(val) < 0) {
+    PLOG_WARN(0, kComponent,
+              "PARCAGPU_DETACH_MS=%s invalid (must be >= 0), using default",
               val);
   }
 

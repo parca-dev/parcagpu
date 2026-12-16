@@ -127,6 +127,14 @@ public:
     shard().graphDropped.fetch_add(1, std::memory_order_relaxed);
   }
 
+  // Launches made while CUPTI was detached (attach_cycle.h), none of them
+  // recorded: counted so that kernel_stats scale up to them as well.
+  void addUnseen(uint64_t launches, uint64_t graphLaunches) {
+    Shard &s = shard();
+    s.all.fetch_add(launches, std::memory_order_relaxed);
+    s.graphAll.fetch_add(graphLaunches, std::memory_order_relaxed);
+  }
+
   // Launches since init, and those of them made with kernel activity on:
   // kernel launches, and graph launches (of which dropped had their records
   // dropped).
