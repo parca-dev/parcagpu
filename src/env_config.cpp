@@ -26,6 +26,8 @@ static const char *knownVars[] = {
     "PARCAGPU_GATE_STATS",
     "PARCAGPU_METADATA_REFRESH_MS",
     "PARCAGPU_BLOCKING_THRESHOLD_US",
+    "PARCAGPU_ATTACH_MS",
+    "PARCAGPU_DETACH_MS",
 };
 static constexpr size_t numKnownVars = sizeof(knownVars) / sizeof(knownVars[0]);
 
@@ -134,6 +136,20 @@ void validateEnvVars() {
                 "(must be 0-%u), ignoring",
                 val, kMaxPCHardwareBufferMB);
     }
+  }
+
+  val = std::getenv("PARCAGPU_ATTACH_MS");
+  if (val && std::atol(val) <= 0) {
+    PLOG_WARN(0, kComponent,
+              "PARCAGPU_ATTACH_MS=%s invalid (must be > 0), using default",
+              val);
+  }
+
+  val = std::getenv("PARCAGPU_DETACH_MS");
+  if (val && std::atol(val) < 0) {
+    PLOG_WARN(0, kComponent,
+              "PARCAGPU_DETACH_MS=%s invalid (must be >= 0), using default",
+              val);
   }
 
   val = std::getenv("PARCAGPU_BLOCKING_THRESHOLD_US");

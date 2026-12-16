@@ -29,6 +29,9 @@ public:
   void insert(uint32_t correlation_id);
   bool check_and_remove(uint32_t correlation_id);
   size_t size() const;
+  // Forgets every entry: correlation IDs start again from 1 after CUPTI
+  // detaches and attaches again (attach_cycle.h).
+  void clear();
 
 private:
   using Set = std::unordered_set<uint32_t>;
@@ -70,6 +73,8 @@ public:
   bool check_and_mark_seen(uint32_t correlation_id, uint32_t cycle);
   void cycle_end();
   size_t size() const;
+  // Forgets every entry (CorrelationFilter::clear).
+  void clear();
 
 private:
   std::unordered_map<uint32_t, GraphCorrelationEntry> map_;

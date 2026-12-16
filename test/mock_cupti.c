@@ -41,6 +41,8 @@ CUptiResult cuptiGetResultString(CUptiResult result, const char **str) {
   return CUPTI_SUCCESS;
 }
 
+static int __cupti_subscribed = 0;
+
 CUptiResult cuptiSubscribe(CUpti_SubscriberHandle *subscriber,
                            CUpti_CallbackFunc callback, void *userdata) {
   fprintf(stderr, "[MOCK_CUPTI] cuptiSubscribe()\n");
@@ -48,6 +50,10 @@ CUptiResult cuptiSubscribe(CUpti_SubscriberHandle *subscriber,
   const char *fail = getenv("MOCK_CUPTI_SUBSCRIBE_RESULT");
   if (fail && atoi(fail) != 0)
     return (CUptiResult)atoi(fail);
+  // CUPTI takes one subscriber per process.
+  if (__cupti_subscribed)
+    return CUPTI_ERROR_MULTIPLE_SUBSCRIBERS_NOT_SUPPORTED;
+  __cupti_subscribed = 1;
   __cupti_runtime_api_callback = callback;
   __cupti_runtime_api_userdata = userdata;
   *subscriber = (CUpti_SubscriberHandle)0x1234;
@@ -223,9 +229,18 @@ CUptiResult cuptiGetContextId(CUcontext context, uint32_t *contextId) {
   return CUPTI_SUCCESS;
 }
 
+// Detaches CUPTI: the callbacks enabled so far are gone, as in real CUPTI.
+CUptiResult cuptiFinalize(void) {
+  fprintf(stderr, "[MOCK_CUPTI] cuptiFinalize()\n");
+  __enabled_cb_count = 0;
+  memset(__enabled_domains, 0, sizeof(__enabled_domains));
+  return CUPTI_SUCCESS;
+}
+
 CUptiResult cuptiUnsubscribe(CUpti_SubscriberHandle subscriber) {
   (void)subscriber; // Mark as intentionally unused
   fprintf(stderr, "[MOCK_CUPTI] cuptiUnsubscribe()\n");
+  __cupti_subscribed = 0;
   return CUPTI_SUCCESS;
 }
 

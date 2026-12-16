@@ -14,8 +14,9 @@
 
 #define PARCAGPU_CTL_CONSUMER "parcagpu"
 // 1: PC sampling and launch rate limits. 2: features. 3: pc_hw_buffer_mb,
-// metadata_refresh_ms, blocking_threshold_us.
-#define PARCAGPU_CTL_SCHEMA_VERSION 3
+// metadata_refresh_ms, blocking_threshold_us. 4: PARCAGPU_FEATURE_ALL_KERNELS
+// (CUPTI attached only part of the time unless set).
+#define PARCAGPU_CTL_SCHEMA_VERSION 4
 #define PARCAGPU_CTL_MAX_DEVICES 16
 // The config's size in 32-bit words, room for knobs to come included.
 #define PARCAGPU_CTL_CONFIG_WORDS 32
@@ -85,6 +86,14 @@ struct parcagpu_ctl_config {
 // cuda_blocking_call: host time blocked in CUDA API calls. Agent only: off
 // without an agent.
 #define PARCAGPU_FEATURE_BLOCKING_CALLS (1u << 1)
+// Record every kernel: CUPTI stays attached, so kernel_stats are exact and
+// every launch can get a kernel_executed probe, at several microseconds of
+// host time per launch. Unset, CUPTI is attached PARCAGPU_ATTACH_MS every
+// PARCAGPU_ATTACH_MS + PARCAGPU_DETACH_MS (the attach cycle): kernel_executed
+// and activity_batch come from launches made while attached, and
+// kernel_stats are estimates scaled up to every launch
+// (KERNEL_STATS_FLAG_SAMPLED). Schema version 4.
+#define PARCAGPU_FEATURE_ALL_KERNELS (1u << 2)
 
 enum {
   PARCAGPU_PC_OFF = 0,

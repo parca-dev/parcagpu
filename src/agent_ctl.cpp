@@ -72,6 +72,7 @@ std::atomic<bool> g_leaseExpired{true};
 // Serializes applying changes, so they take effect in order.
 std::mutex g_applyMutex;
 std::atomic<AgentApplyFn> g_apply{nullptr};
+std::atomic<AgentTickFn> g_tick{nullptr};
 uint64_t g_appliedGen = 0; // under g_applyMutex
 thread_local bool t_applying = false;
 
@@ -88,8 +89,9 @@ constexpr uint32_t kFeatureMask = 0xff;
 constexpr int kFeatureShift = 52;
 
 // The features this build knows; the state reports only these.
-constexpr uint32_t kKnownFeatures =
-    PARCAGPU_FEATURE_KERNEL_STATS | PARCAGPU_FEATURE_BLOCKING_CALLS;
+constexpr uint32_t kKnownFeatures = PARCAGPU_FEATURE_KERNEL_STATS |
+                                    PARCAGPU_FEATURE_BLOCKING_CALLS |
+                                    PARCAGPU_FEATURE_ALL_KERNELS;
 // Features in effect without an agent (under g_devMutex).
 uint32_t g_envFeatures = PARCAGPU_FEATURE_KERNEL_STATS;
 
@@ -295,6 +297,8 @@ void *releaseThread(void *) {
       InternalScope internal;
       agentCtlPoll();
       agentCtlCheckLease();
+      if (AgentTickFn tick = g_tick.load(std::memory_order_acquire))
+        tick();
       // Also in a process making no CUDA calls: note an attach or detach,
       // and replay the log to a consumer that attached since the last tick.
       kernel_stats::logStateChange();
@@ -336,10 +340,11 @@ void agentCtlInit() {
 
 bool agentCtlReady() { return g_ready.load(std::memory_order_acquire); }
 
-void agentCtlStart(AgentApplyFn apply) {
+void agentCtlStart(AgentApplyFn apply, AgentTickFn tick) {
   if (!agentCtlReady())
     return;
   g_apply.store(apply, std::memory_order_release);
+  g_tick.store(tick, std::memory_order_release);
   // Block signals in the thread: they belong to the application's threads.
   sigset_t all, old;
   sigfillset(&all);

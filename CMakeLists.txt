@@ -291,6 +291,18 @@ if(BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
+    # Attach cycle unit test: detach and attach timing and the launches
+    # estimated while detached, on a fake clock.
+    add_executable(test_attach_cycle
+        test/test_attach_cycle.cpp
+    )
+    target_include_directories(test_attach_cycle PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    set_target_properties(test_attach_cycle PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
     add_executable(test_callback_name
         test/test_callback_name.cpp
         ${PROTON_SOURCES}
@@ -422,6 +434,8 @@ if(BUILD_TESTS)
         COMMAND ${PARCAGPU_TEST_BIN}/test_correlation_filter_expiry)
     parcagpu_test(graph-map-expiry LABELS unit
         COMMAND ${PARCAGPU_TEST_BIN}/test_graph_map_expiry)
+    parcagpu_test(attach-cycle LABELS unit
+        COMMAND ${PARCAGPU_TEST_BIN}/test_attach_cycle)
     parcagpu_test(log-stderr LABELS unit
         COMMAND ${PARCAGPU_TEST_BIN}/test_log_stderr)
     parcagpu_test(nvtx LABELS unit
@@ -445,6 +459,8 @@ if(BUILD_TESTS)
         COMMAND ${PARCAGPU_TEST_BIN}/test_fork_exit ${PARCAGPU_TEST_LIB})
     parcagpu_test(cubin-reload LABELS mock
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-cubin-reload.sh)
+    parcagpu_test(attach-cycle-mock LABELS mock TIMEOUT 60
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-attach-cycle.sh)
     find_program(GO_EXECUTABLE go)
     if(GO_EXECUTABLE)
         add_test(NAME agent-ctl COMMAND ${GO_EXECUTABLE} test -count=1 ./...

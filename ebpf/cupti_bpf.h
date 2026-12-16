@@ -158,6 +158,10 @@ struct cupti_kernel_stats_header {
 // be read after the probe returns. Without this flag the name is a copy freed
 // when the probe returns, so it must be read during the probe.
 #define KERNEL_STATS_FLAG_STABLE_NAMES (1u << 0)
+// Counts and durations are estimates scaled up from the launches made while
+// CUPTI was attached, not exact (see parcagpu/src/kernel_stats.h
+// kFlagSampled).
+#define KERNEL_STATS_FLAG_SAMPLED (1u << 1)
 
 _Static_assert(
     sizeof(struct cupti_kernel_stats_header) == 24,
