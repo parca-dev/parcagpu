@@ -1005,6 +1005,35 @@ bool PCSampling::applyAgentConfig(const std::function<void()> &commit) {
   return true;
 }
 
+bool PCSampling::shutdown() {
+  std::vector<CUcontext> enabled;
+  {
+    std::lock_guard<std::mutex> lock(contextMutex);
+    for (auto id : initializedContextIds)
+      if (auto cd = contextIdToConfigureData.find(id))
+        enabled.push_back(cd->get().context);
+  }
+  if (enabled.empty())
+    return true;
+  gate::Closed gate(gate::kCloseTimeoutNs, /*backoff=*/false);
+  if (!gate.ok())
+    return false;
+  bool all = true;
+  for (CUcontext ctx : enabled) {
+    bool pushed = agentCtlPushContext(ctx);
+    // With the gate closed, as when an agent change disables it: no launch
+    // can queue work between the idle wait and the disable, which waits for
+    // the context's GPU work with no timeout.
+    bool done = idleForDisable(ctx) && finalize(ctx);
+    if (pushed)
+      agentCtlPopContext();
+    all = all && done;
+    PLOG_DEBUG(kLogComponent, "PC sampling %s on ctx=%p (exit)",
+               done ? "disabled" : "not disabled", ctx);
+  }
+  return all;
+}
+
 std::vector<CUcontext> PCSampling::stopDisallowedLocked() {
   std::vector<CUcontext> stopped;
   for (auto it = samplingContexts.begin(); it != samplingContexts.end();) {

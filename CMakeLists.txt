@@ -130,6 +130,7 @@ add_library(parcagpucupti SHARED
     src/log.cpp
     src/nvtx_collector.cpp
     src/nvtx_injection.cpp
+    src/thread_exit_wait.cpp
     src/version.cpp
     ${PROTON_SOURCES}
 )
@@ -255,6 +256,24 @@ if(BUILD_TESTS)
         -Wl,--as-needed
     )
     set_target_properties(test_exit_callbacks PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    # Exits with PC sampling enabled on a context (exit-pc-sampling test).
+    add_executable(test_exit_pc_sampling
+        test/test_exit_pc_sampling.c
+    )
+    target_include_directories(test_exit_pc_sampling PRIVATE
+        ${CUDA_INCLUDE_DIR}
+    )
+    target_link_libraries(test_exit_pc_sampling
+        dl
+        -Wl,--no-as-needed
+        cuda_mock
+        cupti_mock
+        -Wl,--as-needed
+    )
+    set_target_properties(test_exit_pc_sampling PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
@@ -484,6 +503,11 @@ if(BUILD_TESTS)
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test/test-cubin-reload.sh)
     parcagpu_test(exit-callbacks LABELS mock TIMEOUT 30
         COMMAND ${PARCAGPU_TEST_BIN}/test_exit_callbacks ${PARCAGPU_TEST_LIB})
+    parcagpu_test(exit-pc-sampling LABELS mock TIMEOUT 30
+        COMMAND ${PARCAGPU_TEST_BIN}/test_exit_pc_sampling ${PARCAGPU_TEST_LIB})
+    parcagpu_test(exit-pc-sampling-busy LABELS mock TIMEOUT 30
+        COMMAND ${PARCAGPU_TEST_BIN}/test_exit_pc_sampling ${PARCAGPU_TEST_LIB}
+            --busy)
     find_program(GO_EXECUTABLE go)
     if(GO_EXECUTABLE)
         add_test(NAME agent-ctl COMMAND ${GO_EXECUTABLE} test -count=1 ./...
