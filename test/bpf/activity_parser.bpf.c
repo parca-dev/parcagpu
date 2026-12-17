@@ -24,8 +24,18 @@
 
 #include "cupti_bpf.h"
 
+// Program section for a parcagpu USDT probe. cilium/ebpf and libbpf accept
+// "usdt/..."; aya does not, so the Rust parser (test/bpf-rs) builds this file
+// with -DUSDT_SEC_PREFIX='"uprobe/"'.
+#ifndef USDT_SEC_PREFIX
+#define USDT_SEC_PREFIX "usdt/"
+#endif
+#define USDT_SEC(probe) SEC(USDT_SEC_PREFIX "parcagpu/" probe)
+
 #define MAX_BATCH_SIZE 128
 #define MAX_KERNEL_NAME 128
+#define MAX_SYMBOL_BYTES 16384
+#define SYMBOL_BUFFER_SIZE (MAX_SYMBOL_BYTES + 2)
 #define MAX_CUBIN_SIZE (64 * 1024 * 1024) // 64MB safety cap
 
 // USDT spec map — populated by Go loader before uprobe attachment.
@@ -40,7 +50,11 @@ struct usdt_specs_t {
 // Event sent to user-space for each kernel activity found.
 struct kernel_event {
   u32 event_type; // EVENT_TYPE_KERNEL
+#ifdef PARCAGPU_EXTENDED_PROBES
+  u32 name_truncated;
+#else
   u32 _pad;
+#endif
   u64 start;
   u64 end;
   u32 correlation_id;
@@ -48,7 +62,17 @@ struct kernel_event {
   u32 stream_id;
   u32 graph_id;
   u64 graph_node_id;
+#ifdef PARCAGPU_EXTENDED_PROBES
+  s32 grid[3];
+  s32 block[3];
+  s32 static_smem;
+  s32 dynamic_smem;
+  u32 registers;
+  u32 _launch_pad;
+  char name[SYMBOL_BUFFER_SIZE];
+#else
   char name[MAX_KERNEL_NAME];
+#endif
 };
 
 // Cubin load/unload events — Go reads actual bytes via /proc/pid/mem.
@@ -90,8 +114,15 @@ struct pc_sample_event {
   u64 pc_offset;
   u32 function_index;
   u32 correlation_id; // kernel correlation ID (CUDA 12.4+ / CUPTI v22+, else 0)
+#ifndef PARCAGPU_EXTENDED_PROBES
   char function_name[MAX_FUNC_NAME];
+#endif
   struct cupti_stall_reason stall_reasons[MAX_STALL_REASONS];
+#ifdef PARCAGPU_EXTENDED_PROBES
+  u32 device_id;
+  u32 name_truncated;
+  char function_name[SYMBOL_BUFFER_SIZE];
+#endif
 };
 
 // Error event sent to user-space.
@@ -137,11 +168,75 @@ struct {
   __uint(max_entries, 1);
 } nvtx_scratch SEC(".maps");
 
+#ifdef PARCAGPU_EXTENDED_PROBES
+struct cuda_correlation_event {
+  u32 event_type;
+  u32 correlation_id;
+  s32 signed_cbid;
+  u32 name_truncated;
+  char name[SYMBOL_BUFFER_SIZE];
+};
+
+// Build long-symbol records off-stack and emit only the bytes actually read.
+union symbol_event {
+  struct kernel_event kernel;
+  struct pc_sample_event pc;
+  struct cuda_correlation_event correlation;
+};
+
+struct {
+  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+  __type(key, u32);
+  __type(value, union symbol_event);
+  __uint(max_entries, 1);
+} symbol_scratch SEC(".maps");
+
+static __always_inline union symbol_event *get_symbol_scratch(void) {
+  u32 zero = 0;
+  return bpf_map_lookup_elem(&symbol_scratch, &zero);
+}
+#endif
+
 // Ring buffer for sending events to user-space.
 struct {
   __uint(type, BPF_MAP_TYPE_RINGBUF);
   __uint(max_entries, 1 << 20); // 1 MB
 } events SEC(".maps");
+
+#ifdef PARCAGPU_EXTENDED_PROBES
+static __always_inline int submit_symbol_event(void *event, u32 header_size,
+                                               u32 *truncated, u64 user_ptr) {
+  char *name = (char *)event + header_size;
+  long len = user_ptr ? bpf_probe_read_user_str(name, SYMBOL_BUFFER_SIZE,
+                                                (void *)user_ptr)
+                      : 0;
+  *truncated = 0;
+  if (len <= 0) {
+    name[0] = '\0';
+    len = 1;
+  } else if (len > MAX_SYMBOL_BYTES + 1) {
+    // The extra byte distinguishes an exact fit from a longer input.
+    *truncated = 1;
+    name[MAX_SYMBOL_BYTES] = '\0';
+    len = MAX_SYMBOL_BYTES + 1;
+  }
+  return bpf_ringbuf_output(&events, event, header_size + len, 0);
+}
+
+#define SUBMIT_SYMBOL(evt, field, ptr)                                         \
+  submit_symbol_event(evt, offsetof(typeof(*evt), field),                      \
+                      &evt->name_truncated, ptr)
+#endif
+
+// CUPTI returns a list of hardware indices. The highest index can exceed
+// the number of reason/sample pairs in any one record.
+#ifdef PARCAGPU_EXTENDED_PROBES
+#define STALL_NAME_SLOTS 1024
+#define STALL_MAP_METADATA_SLOTS 2
+#else
+#define STALL_NAME_SLOTS MAX_STALL_REASONS
+#define STALL_MAP_METADATA_SLOTS 1
+#endif
 
 // Stall reason name table — indexed by stall reason index.
 // Value is a 64-byte null-terminated string.
@@ -149,15 +244,15 @@ struct {
   __uint(type, BPF_MAP_TYPE_ARRAY);
   __type(key, u32);
   __type(value, char[STALL_REASON_NAME_LEN]);
-  __uint(max_entries, MAX_STALL_REASONS);
+  __uint(max_entries, STALL_NAME_SLOTS);
 } stall_reasons SEC(".maps");
 
-// Whether the stall reason map has been populated.
+// Refresh generation at index 0. The Rust build stores the slot count at 1.
 struct {
   __uint(type, BPF_MAP_TYPE_ARRAY);
   __type(key, u32);
   __type(value, u32);
-  __uint(max_entries, 1);
+  __uint(max_entries, STALL_MAP_METADATA_SLOTS);
 } stall_map_loaded SEC(".maps");
 
 // Stats counters.
@@ -188,8 +283,51 @@ static __always_inline void add_stat(enum stat_key key, u64 n) {
 
 static __always_inline void bump_stat(enum stat_key key) { add_stat(key, 1); }
 
-SEC("usdt/parcagpu/activity_batch")
+// The Rust collector uses these counters for probe invocations, including
+// batches that emitted no records and repeated stall map notifications.
+#ifdef PARCAGPU_EXTENDED_PROBES
+enum probe_id {
+  PROBE_ACTIVITY_BATCH,
+  PROBE_STALL_REASON_MAP,
+  PROBE_CUBIN_LOADED,
+  PROBE_CUBIN_UNLOADED,
+  PROBE_PC_SAMPLE_BATCH,
+  PROBE_ERROR,
+  PROBE_NVTX_EVENT_BATCH,
+  PROBE_NVTX_RESOURCE_NAME,
+  PROBE_KERNEL_EXECUTED,
+  PROBE_CUDA_CORRELATION,
+  PROBE_CUBIN_LOADED_FILE,
+  PROBE_GPU_CONFIG,
+  PROBE_DEVICE_INFO,
+  PROBE_COUNT,
+};
+
+struct {
+  __uint(type, BPF_MAP_TYPE_ARRAY);
+  __uint(max_entries, PROBE_COUNT);
+  __type(key, u32);
+  __type(value, u64);
+} probe_counts SEC(".maps");
+
+static __always_inline void count_probe(u32 key) {
+  u64 *val = bpf_map_lookup_elem(&probe_counts, &key);
+  if (val)
+    __sync_fetch_and_add(val, 1);
+}
+#define COUNT_PROBE(probe) count_probe(PROBE_##probe)
+#else
+#define COUNT_PROBE(probe) ((void)0)
+#endif
+
+USDT_SEC("activity_batch")
 int BPF_USDT(handle_activity_batch, u64 ptrs_base, u32 num_activities) {
+  COUNT_PROBE(ACTIVITY_BATCH);
+#ifdef PARCAGPU_EXTENDED_PROBES
+  union symbol_event *scratch = get_symbol_scratch();
+  if (!scratch)
+    return 0;
+#endif
 
   bump_stat(STAT_BATCHES);
 
@@ -230,12 +368,16 @@ int BPF_USDT(handle_activity_batch, u64 ptrs_base, u32 num_activities) {
 
     bump_stat(STAT_KERNELS);
 
+#ifdef PARCAGPU_EXTENDED_PROBES
+    struct kernel_event *evt = &scratch->kernel;
+#else
     // Reserve space in the ring buffer for the event.
     struct kernel_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
     if (!evt) {
       bump_stat(STAT_DROPS);
       continue;
     }
+#endif
 
     evt->event_type = EVENT_TYPE_KERNEL;
     evt->start = record.start;
@@ -245,7 +387,16 @@ int BPF_USDT(handle_activity_batch, u64 ptrs_base, u32 num_activities) {
     evt->stream_id = record.stream_id;
     evt->graph_id = record.graph_id;
     evt->graph_node_id = record.graph_node_id;
-
+#ifdef PARCAGPU_EXTENDED_PROBES
+    __builtin_memcpy(evt->grid, record.grid, sizeof(evt->grid));
+    __builtin_memcpy(evt->block, record.block, sizeof(evt->block));
+    evt->static_smem = record.static_smem;
+    evt->dynamic_smem = record.dynamic_smem;
+    evt->registers = record.registers_per_thread;
+    evt->_launch_pad = 0;
+    if (SUBMIT_SYMBOL(evt, name, record.name_ptr) != 0)
+      bump_stat(STAT_DROPS);
+#else
     // Read kernel name string from user-space pointer.
     if (record.name_ptr) {
       bpf_probe_read_user_str(evt->name, sizeof(evt->name),
@@ -255,18 +406,41 @@ int BPF_USDT(handle_activity_batch, u64 ptrs_base, u32 num_activities) {
     }
 
     bpf_ringbuf_submit(evt, 0);
+#endif
   }
 
   return 0;
 }
 
-SEC("usdt/parcagpu/stall_reason_map")
+#ifdef PARCAGPU_EXTENDED_PROBES
+static long copy_stall_name(u32 index, void *data) {
+  u64 *base = data;
+  char name[STALL_REASON_NAME_LEN] = {};
+  if (bpf_probe_read_user(name, sizeof(name),
+                          (void *)(*base + (u64)index * sizeof(name))) != 0)
+    name[0] = '\0';
+  bpf_map_update_elem(&stall_reasons, &index, name, BPF_ANY);
+  return 0;
+}
+#endif
+
+USDT_SEC("stall_reason_map")
 int BPF_USDT(handle_stall_reason_map, u64 names_base, u32 count) {
-  // Only load the map once.
+  COUNT_PROBE(STALL_REASON_MAP);
   u32 zero = 0;
   u32 *loaded = bpf_map_lookup_elem(&stall_map_loaded, &zero);
   if (!loaded)
     return 0;
+#ifdef PARCAGPU_EXTENDED_PROBES
+  if (!names_base || count == 0)
+    return 0;
+  if (count > STALL_NAME_SLOTS)
+    count = STALL_NAME_SLOTS;
+  bpf_loop(count, copy_stall_name, &names_base, 0);
+  u32 one = 1;
+  bpf_map_update_elem(&stall_map_loaded, &one, &count, BPF_ANY);
+  __sync_fetch_and_add(loaded, 1);
+#else
   if (*loaded)
     return 0;
 
@@ -290,12 +464,14 @@ int BPF_USDT(handle_stall_reason_map, u64 names_base, u32 count) {
 
   u32 one = 1;
   bpf_map_update_elem(&stall_map_loaded, &zero, &one, BPF_ANY);
+#endif
   return 0;
 }
 
-SEC("usdt/parcagpu/cubin_loaded")
+USDT_SEC("cubin_loaded")
 int BPF_USDT(handle_cubin_loaded, u64 cubin_crc, u64 cubin_ptr,
              u64 cubin_size) {
+  COUNT_PROBE(CUBIN_LOADED);
   if (cubin_size == 0 || cubin_size > MAX_CUBIN_SIZE)
     return 0;
 
@@ -313,8 +489,9 @@ int BPF_USDT(handle_cubin_loaded, u64 cubin_crc, u64 cubin_ptr,
   return 0;
 }
 
-SEC("usdt/parcagpu/cubin_unloaded")
+USDT_SEC("cubin_unloaded")
 int BPF_USDT(handle_cubin_unloaded, u64 cubin_crc) {
+  COUNT_PROBE(CUBIN_UNLOADED);
   struct cubin_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
   if (!evt) {
     bump_stat(STAT_DROPS);
@@ -329,8 +506,19 @@ int BPF_USDT(handle_cubin_unloaded, u64 cubin_crc) {
   return 0;
 }
 
-SEC("usdt/parcagpu/pc_sample_batch")
+USDT_SEC("pc_sample_batch")
 int BPF_USDT(handle_pc_sample_batch, u64 ptrs_base, u32 count) {
+  COUNT_PROBE(PC_SAMPLE_BATCH);
+#ifdef PARCAGPU_EXTENDED_PROBES
+  union symbol_event *scratch = get_symbol_scratch();
+  if (!scratch)
+    return 0;
+#endif
+#ifdef PARCAGPU_EXTENDED_PROBES
+  long device_id;
+  if (bpf_usdt_arg(ctx, 2, &device_id) != 0)
+    device_id = (u32)-1;
+#endif
   if (count > MAX_PC_BATCH_SIZE)
     count = MAX_PC_BATCH_SIZE;
 
@@ -351,17 +539,25 @@ int BPF_USDT(handle_pc_sample_batch, u64 ptrs_base, u32 count) {
     if (ret != 0)
       continue;
 
+#ifdef PARCAGPU_EXTENDED_PROBES
+    struct pc_sample_event *evt = &scratch->pc;
+#else
     // Reserve ring buffer space for the event.
     struct pc_sample_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
     if (!evt) {
       bump_stat(STAT_DROPS);
       continue;
     }
+#endif
 
     evt->event_type = EVENT_TYPE_PC_SAMPLE;
     evt->cubin_crc = rec.cubin_crc;
     evt->pc_offset = rec.pc_offset;
     evt->function_index = rec.function_index;
+#ifdef PARCAGPU_EXTENDED_PROBES
+    evt->device_id = device_id;
+
+#endif
 
     // Read correlationId if the struct is large enough (CUDA 12.4+).
     // It sits right after the stallReason pointer at offset 56.
@@ -373,34 +569,45 @@ int BPF_USDT(handle_pc_sample_batch, u64 ptrs_base, u32 count) {
       evt->correlation_id = corr;
     }
 
-    // Chase the function name pointer.
-    if (rec.function_name_ptr) {
-      bpf_probe_read_user_str(evt->function_name, sizeof(evt->function_name),
-                              (void *)rec.function_name_ptr);
-    } else {
-      evt->function_name[0] = '\0';
-    }
-
     // Chase the stall reason pointer.
     u32 sr_count = rec.stall_reason_count;
     if (sr_count > MAX_STALL_REASONS)
       sr_count = MAX_STALL_REASONS;
     evt->stall_reason_count = sr_count;
 
+#ifdef PARCAGPU_EXTENDED_PROBES
+    // Scratch records are reused. Never attribute stale counts after a read
+    // error.
+    if (!rec.stall_reason_ptr ||
+        (sr_count > 0 &&
+         bpf_probe_read_user(evt->stall_reasons,
+                             sr_count * sizeof(struct cupti_stall_reason),
+                             (void *)rec.stall_reason_ptr) != 0))
+      evt->stall_reason_count = 0;
+    if (SUBMIT_SYMBOL(evt, function_name, rec.function_name_ptr) != 0)
+      bump_stat(STAT_DROPS);
+#else
     if (rec.stall_reason_ptr && sr_count > 0) {
       bpf_probe_read_user(evt->stall_reasons,
                           sr_count * sizeof(struct cupti_stall_reason),
                           (void *)rec.stall_reason_ptr);
     }
-
+    if (rec.function_name_ptr) {
+      bpf_probe_read_user_str(evt->function_name, sizeof(evt->function_name),
+                              (void *)rec.function_name_ptr);
+    } else {
+      evt->function_name[0] = '\0';
+    }
     bpf_ringbuf_submit(evt, 0);
+#endif
   }
 
   return 0;
 }
 
-SEC("usdt/parcagpu/error")
+USDT_SEC("error")
 int BPF_USDT(handle_error, s32 code, u64 message_ptr, u64 component_ptr) {
+  COUNT_PROBE(ERROR);
   struct error_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
   if (!evt) {
     bump_stat(STAT_DROPS);
@@ -458,8 +665,9 @@ static long nvtx_forward_one(u64 i, void *data) {
   return 0;
 }
 
-SEC("usdt/parcagpu/nvtx_event_batch")
+USDT_SEC("nvtx_event_batch")
 int BPF_USDT(handle_nvtx_event_batch, u64 ptrs_base, u32 count) {
+  COUNT_PROBE(NVTX_EVENT_BATCH);
   bump_stat(STAT_NVTX_BATCHES);
 
   if (count > MAX_NVTX_BATCH) {
@@ -478,8 +686,9 @@ int BPF_USDT(handle_nvtx_event_batch, u64 ptrs_base, u32 count) {
   return 0;
 }
 
-SEC("usdt/parcagpu/nvtx_resource_name")
+USDT_SEC("nvtx_resource_name")
 int BPF_USDT(handle_nvtx_resource_name, u32 kind, u64 id, u64 name_ptr) {
+  COUNT_PROBE(NVTX_RESOURCE_NAME);
   struct nvtx_name_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
   if (!evt) {
     bump_stat(STAT_DROPS);
@@ -495,7 +704,7 @@ int BPF_USDT(handle_nvtx_resource_name, u32 kind, u64 id, u64 name_ptr) {
   return 0;
 }
 
-SEC("usdt/parcagpu/cuda_blocking_call")
+USDT_SEC("cuda_blocking_call")
 int BPF_USDT(handle_cuda_blocking_call, u64 start_ns, u64 end_ns,
              s32 signed_cbid, u32 device_id, u64 weight_ns) {
   bump_stat(STAT_BLOCKING_EVENTS);
@@ -515,5 +724,145 @@ int BPF_USDT(handle_cuda_blocking_call, u64 start_ns, u64 end_ns,
   bpf_ringbuf_submit(evt, 0);
   return 0;
 }
+
+#ifdef PARCAGPU_EXTENDED_PROBES
+#define EVENT_TYPE_KERNEL_EXECUTED 9
+#define EVENT_TYPE_CUDA_CORRELATION 10
+#define EVENT_TYPE_CUBIN_LOADED_FILE 11
+#define EVENT_TYPE_GPU_CONFIG 12
+#define EVENT_TYPE_DEVICE_INFO 13
+
+struct cubin_file_event {
+  struct cubin_event cubin;
+  char path[4096];
+};
+
+struct gpu_config_event {
+  u32 event_type;
+  u32 device_id;
+  u32 sampling_factor;
+  u32 clock_khz;
+  u32 sm_count;
+};
+
+struct device_info_event {
+  u32 event_type;
+  u32 device_id;
+  u8 uuid[16];
+  char pci_bus_id[32];
+};
+
+USDT_SEC("kernel_executed")
+int BPF_USDT(handle_kernel_executed, u64 start, u64 end, u32 correlation_id,
+             u32 device_id, u32 stream_id, u32 graph_id, u64 graph_node_id,
+             u64 name_ptr) {
+  COUNT_PROBE(KERNEL_EXECUTED);
+  union symbol_event *scratch = get_symbol_scratch();
+  if (!scratch)
+    return 0;
+  struct kernel_event *evt = &scratch->kernel;
+  evt->event_type = EVENT_TYPE_KERNEL_EXECUTED;
+  evt->start = start;
+  evt->end = end;
+  evt->correlation_id = correlation_id;
+  evt->device_id = device_id;
+  evt->stream_id = stream_id;
+  evt->graph_id = graph_id;
+  evt->graph_node_id = graph_node_id;
+  __builtin_memset(evt->grid, 0, sizeof(evt->grid));
+  __builtin_memset(evt->block, 0, sizeof(evt->block));
+  evt->static_smem = 0;
+  evt->dynamic_smem = 0;
+  evt->registers = 0;
+  evt->_launch_pad = 0;
+  if (SUBMIT_SYMBOL(evt, name, name_ptr) != 0)
+    bump_stat(STAT_DROPS);
+  return 0;
+}
+
+USDT_SEC("cuda_correlation")
+int BPF_USDT(handle_cuda_correlation, u32 correlation_id, s32 signed_cbid,
+             u64 name_ptr) {
+  COUNT_PROBE(CUDA_CORRELATION);
+  union symbol_event *scratch = get_symbol_scratch();
+  if (!scratch)
+    return 0;
+  struct cuda_correlation_event *evt = &scratch->correlation;
+  evt->event_type = EVENT_TYPE_CUDA_CORRELATION;
+  evt->correlation_id = correlation_id;
+  evt->signed_cbid = signed_cbid;
+  if (SUBMIT_SYMBOL(evt, name, name_ptr) != 0)
+    bump_stat(STAT_DROPS);
+  return 0;
+}
+
+USDT_SEC("cubin_loaded_file")
+int BPF_USDT(handle_cubin_loaded_file, u64 cubin_crc, u64 cubin_ptr,
+             u64 cubin_size, u64 path_ptr) {
+  COUNT_PROBE(CUBIN_LOADED_FILE);
+  if (cubin_size == 0 || cubin_size > MAX_CUBIN_SIZE)
+    return 0;
+
+  struct cubin_file_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
+  if (!evt) {
+    bump_stat(STAT_DROPS);
+    return 0;
+  }
+  evt->cubin.event_type = EVENT_TYPE_CUBIN_LOADED_FILE;
+  evt->cubin._pad = 0;
+  evt->cubin.cubin_crc = cubin_crc;
+  evt->cubin.cubin_ptr = cubin_ptr;
+  evt->cubin.cubin_size = cubin_size;
+  evt->path[0] = '\0';
+  if (path_ptr)
+    bpf_probe_read_user_str(evt->path, sizeof(evt->path), (void *)path_ptr);
+  bpf_ringbuf_submit(evt, 0);
+  return 0;
+}
+
+USDT_SEC("gpu_config")
+int BPF_USDT(handle_gpu_config, u32 device_id, u32 sampling_factor,
+             u32 clock_khz, u32 sm_count) {
+  COUNT_PROBE(GPU_CONFIG);
+  struct gpu_config_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
+  if (!evt) {
+    bump_stat(STAT_DROPS);
+    return 0;
+  }
+  *evt = (struct gpu_config_event){
+      .event_type = EVENT_TYPE_GPU_CONFIG,
+      .device_id = device_id,
+      .sampling_factor = sampling_factor,
+      .clock_khz = clock_khz,
+      .sm_count = sm_count,
+  };
+  bpf_ringbuf_submit(evt, 0);
+  return 0;
+}
+
+USDT_SEC("device_info")
+int BPF_USDT(handle_device_info, u32 device_id, u64 uuid_ptr,
+             u64 pci_bus_id_ptr) {
+  COUNT_PROBE(DEVICE_INFO);
+  struct device_info_event *evt = bpf_ringbuf_reserve(&events, sizeof(*evt), 0);
+  if (!evt) {
+    bump_stat(STAT_DROPS);
+    return 0;
+  }
+  evt->event_type = EVENT_TYPE_DEVICE_INFO;
+  evt->device_id = device_id;
+  if (bpf_probe_read_user(evt->uuid, sizeof(evt->uuid), (void *)uuid_ptr) !=
+      0) {
+    bpf_ringbuf_discard(evt, 0);
+    return 0;
+  }
+  evt->pci_bus_id[0] = '\0';
+  if (pci_bus_id_ptr)
+    bpf_probe_read_user_str(evt->pci_bus_id, sizeof(evt->pci_bus_id),
+                            (void *)pci_bus_id_ptr);
+  bpf_ringbuf_submit(evt, 0);
+  return 0;
+}
+#endif
 
 char LICENSE[] SEC("license") = "GPL";

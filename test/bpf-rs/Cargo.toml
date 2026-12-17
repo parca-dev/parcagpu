@@ -1,0 +1,20 @@
+[package]
+name = "activity-parser"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Aya-based CLI and terminal UI for parcagpu USDT events"
+default-run = "activity_parser"
+
+[[bin]]
+name = "activity_parser"
+path = "src/main.rs"
+
+[dependencies]
+aya = "0.14"
+aya-usdt = { git = "https://github.com/gnurizen/aya-usdt.git", rev = "5aaf55e346189ae09422aeeb15ee83ab5f53e8e2" }
+cpp_demangle = "0.5"
+libc = "0.2"
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
+unicode-general-category = "1"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
