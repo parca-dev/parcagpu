@@ -23,21 +23,21 @@
 // Explicit padding replaces __packed__ to avoid unnecessary unaligned-access
 // handling in BPF.  The struct uses aligned(8) and a static size assert.
 struct cupti_activity_kernel5 {
-  u32 kind;            // offset 0   - CUpti_ActivityKind
-  u8 _pad1[12];        // offset 4   - cacheConfig, sharedMemConfig,
-                       //              registersPerThread,
-                       //              partitionedGlobalCache x2
-  u64 start;           // offset 16  - kernel start timestamp (ns)
-  u64 end;             // offset 24  - kernel end timestamp (ns)
-  u64 completed;       // offset 32  - completion timestamp
-  u32 device_id;       // offset 40
-  u32 context_id;      // offset 44
-  u32 stream_id;       // offset 48
-  u8 _pad2[40];        // offset 52  - gridX/Y/Z, blockX/Y/Z,
-                       //              staticSharedMemory,
-                       //              dynamicSharedMemory,
-                       //              localMemoryPerThread,
-                       //              localMemoryTotal
+  u32 kind;                 // offset 0   - CUpti_ActivityKind
+  u8 _pad1[2];              // offset 4   - cacheConfig, sharedMemConfig
+  u16 registers_per_thread; // offset 6
+  u8 _cache_partition[8];   // offset 8 - partitionedGlobalCache x2
+  u64 start;                // offset 16  - kernel start timestamp (ns)
+  u64 end;                  // offset 24  - kernel end timestamp (ns)
+  u64 completed;            // offset 32  - completion timestamp
+  u32 device_id;            // offset 40
+  u32 context_id;           // offset 44
+  u32 stream_id;            // offset 48
+  s32 grid[3];              // offset 52
+  s32 block[3];             // offset 64
+  s32 static_smem;          // offset 76
+  s32 dynamic_smem;         // offset 80
+  u8 _local_memory[8]; // offset 84 - localMemoryPerThread, localMemoryTotal
   u32 correlation_id;  // offset 92
   s64 grid_id;         // offset 96
   u64 name_ptr;        // offset 104 - const char* (user-space pointer)
